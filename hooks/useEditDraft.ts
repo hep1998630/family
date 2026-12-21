@@ -48,6 +48,22 @@ export function useEditDraft(
   const stateRef = useRef({ people, partnerships, parentChildRows })
   stateRef.current = { people, partnerships, parentChildRows }
 
+  // New data from the server (router.refresh(), e.g. after an import) is
+  // taken as the draft's starting point — unless there are unsaved edits,
+  // which must never be thrown away.
+  const lastInitial = useRef({ initialRoots, initialPeople, initialPartnerships, initialParentChild })
+  useEffect(() => {
+    const prev = lastInitial.current
+    if (prev.initialRoots === initialRoots && prev.initialPeople === initialPeople
+      && prev.initialPartnerships === initialPartnerships && prev.initialParentChild === initialParentChild) return
+    lastInitial.current = { initialRoots, initialPeople, initialPartnerships, initialParentChild }
+    if (opsRef.current.length > 0 || savingRef.current) return
+    setRoots(initialRoots)
+    setPeople(initialPeople)
+    setPartnerships(initialPartnerships)
+    setParentChildRows(initialParentChild)
+  }, [initialRoots, initialPeople, initialPartnerships, initialParentChild])
+
   // Leaving the page (closing the tab, reloading) with unsaved changes
   // makes the browser ask first.
   useEffect(() => {

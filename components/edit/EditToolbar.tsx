@@ -18,6 +18,8 @@ interface EditToolbarProps {
     familyName?: string
     /** The other family's site, if set — linked for admins (never on the public page). */
     otherSiteUrl?: string | null
+    /** Opens «استيراد من ملف» (owner only). */
+    onOpenImport?: () => void
 }
 
 /** Save button + account menu, laid out inline inside the top bar. */
@@ -29,6 +31,7 @@ export default function EditToolbar({
     isOwner = false,
     familyName = DEFAULT_FAMILY_NAME,
     otherSiteUrl = null,
+    onOpenImport,
 }: EditToolbarProps) {
     return (
         <>
@@ -38,6 +41,7 @@ export default function EditToolbar({
                 isOwner={isOwner}
                 familyName={familyName}
                 otherSiteUrl={otherSiteUrl}
+                onOpenImport={onOpenImport}
             />
             <button
                 onClick={onSave}
@@ -129,12 +133,13 @@ export function SaveErrorBanner({ saveError, failedDeleteName, onUndoDelete }: {
     )
 }
 
-function AccountMenu({ adminName, hasPendingChanges, isOwner, familyName, otherSiteUrl }: {
+function AccountMenu({ adminName, hasPendingChanges, isOwner, familyName, otherSiteUrl, onOpenImport }: {
     adminName: string
     hasPendingChanges: boolean
     isOwner: boolean
     familyName: string
     otherSiteUrl: string | null
+    onOpenImport?: () => void
 }) {
     const router = useRouter()
     const [open, setOpen] = useState(false)
@@ -209,6 +214,14 @@ function AccountMenu({ adminName, hasPendingChanges, isOwner, familyName, otherS
                             className="min-h-12 rounded-xl border-2 border-walnut/30 font-sans text-base font-bold text-walnut hover:border-walnut"
                         >
                             إعدادات الموقع
+                        </button>
+                    )}
+                    {isOwner && onOpenImport && (
+                        <button
+                            onClick={() => { setOpen(false); onOpenImport() }}
+                            className="min-h-12 rounded-xl border-2 border-walnut/30 font-sans text-base font-bold text-walnut hover:border-walnut"
+                        >
+                            استيراد من ملف
                         </button>
                     )}
                     {familyExport.button}

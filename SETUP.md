@@ -2,7 +2,7 @@
 
 ## Applying migrations on a new Supabase project
 
-Run `supabase/migrations/001_initial_schema.sql` through `008_site_settings.sql`
+Run `supabase/migrations/001_initial_schema.sql` through `009_import_family.sql`
 **in order** — each one depends on the schema the previous one created.
 **With two family sites, run every migration in both Supabase projects**
 (see «إضافة شجرة عائلة ثانية» in [DEPLOYMENT.md](./DEPLOYMENT.md)).
