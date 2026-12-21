@@ -6,7 +6,7 @@
 // partners of their (already matched) partner. So the whole file can be
 // re-imported and nothing new is found.
 
-import { normalizeArabic } from '@/lib/search/arabic'
+import { firstName, firstNameKey, sameName } from './names'
 import type { ParentChildRow, PartnershipRow, PersonRow } from '@/lib/supabase/types'
 import type { ImportFile, ImportPerson } from './parseImport'
 
@@ -47,8 +47,8 @@ export interface MatchResult {
   counts: { existing: number; new: number; needsDecision: number; skipped: number }
 }
 
-export const firstWord = (name: string) => normalizeArabic(name).split(' ')[0] ?? ''
-const sameName = (a: string, b: string) => normalizeArabic(a) === normalizeArabic(b)
+/** The first name for the «ربما موجود» rule: compounds whole, spaces ignored («عبد الله» ≡ «عبدالله»). */
+export const firstWord = firstNameKey
 
 /** Lookups over the existing tree; shortcut rows stand for their original person. */
 export function indexTree(tree: ExistingTree) {
@@ -96,6 +96,26 @@ export function indexTree(tree: ExistingTree) {
   }
 }
 export type TreeIndex = ReturnType<typeof indexTree>
+
+/**
+ * «حسن بن محمد بن مصطفى»: the person's full name, then the first names of
+ * their father and grandfather (compounds whole: «مجد الدين بن عبدالله»);
+ * «بنت» for a woman.
+ */
+export function lineageName(id: string, idx: TreeIndex): string {
+  const self = idx.byId.get(id)
+  if (!self) return ''
+  const parts = [self.name]
+  let cur = self
+  for (let i = 0; i < 2; i++) {
+    const child = cur
+    const father = idx.parentsOf(child.id).find(p => p.gender === 'male' || (p.gender !== 'female' && p.id !== child.mother_id))
+    if (!father) break
+    parts.push(`${i === 0 && self.gender === 'female' ? 'بنت' : 'بن'} ${firstName(father.name)}`)
+    cur = father
+  }
+  return parts.join(' ')
+}
 
 /** People in the file with no parents in it who are someone's spouse there (in-laws). */
 export function spouseOnlyKeys(file: ImportFile): Set<string> {

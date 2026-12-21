@@ -12,7 +12,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useFamilyExport } from '@/components/edit/FamilyExport'
 import { parseImport, type ImportFile } from '@/lib/import/parseImport'
 import {
-  displayTree, indexTree, matchImport, skipImpact,
+  displayTree, indexTree, lineageName, matchImport, skipImpact,
   type Decision, type Resolution, type TreeIndex,
 } from '@/lib/import/match'
 import { buildImportPlan } from '@/lib/import/plan'
@@ -30,19 +30,6 @@ interface ImportResult {
 
 const ar = (n: number) => n.toLocaleString('ar-EG')
 
-/** «حسن بن محمد بن مصطفى»: the name and up to two fathers (بنت for a woman). */
-function lineageName(id: string, idx: TreeIndex): string {
-  const parts: string[] = []
-  let cur = idx.byId.get(id)
-  for (let i = 0; cur && i < 3; i++) {
-    parts.push(i === 0 ? cur.name : cur.name.split(' ')[0])
-    const self = cur
-    cur = idx.parentsOf(self.id).find(p => p.gender === 'male' || (p.gender !== 'female' && p.id !== self.mother_id))
-  }
-  const first = idx.byId.get(id)
-  return parts.map((n, i) => (i === 0 ? n : `${i === 1 && first?.gender === 'female' ? 'بنت' : 'بن'} ${n}`)).join(' ')
-}
-
 export default function ImportFamilyModal({ people, parentChild, partnerships, hasPendingChanges, onClose, onImported }: {
   people: PersonRow[]
   parentChild: ParentChildRow[]
@@ -54,6 +41,7 @@ export default function ImportFamilyModal({ people, parentChild, partnerships, h
 }) {
   const [file, setFile] = useState<ImportFile | null>(null)
   const [errors, setErrors] = useState<string[]>([])
+  const [fileName, setFileName] = useState<string | null>(null)
   const [decisions, setDecisions] = useState<Map<string, Decision>>(new Map())
   const [picking, setPicking] = useState<string | null>(null)
   const [stage, setStage] = useState<'preview' | 'saving' | 'done' | 'undoing' | 'undone'>('preview')
@@ -175,19 +163,31 @@ export default function ImportFamilyModal({ people, parentChild, partnerships, h
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-3xl flex flex-col gap-4">
           {stage !== 'done' && stage !== 'undone' && (
-            <label className="flex flex-col gap-2 bg-white rounded-2xl border-2 border-slate-200 p-4">
-              <span className="font-sans text-lg font-bold text-charcoal">
+            <div className="flex flex-col gap-3 bg-white rounded-2xl border-2 border-slate-200 p-4">
+              <p className="font-sans text-lg font-bold text-charcoal">
                 {file ? 'ملف آخر' : 'اختر ملف الاستيراد (family-tree-import، بصيغة ‎.json)'}
-              </span>
-              <input
-                type="file"
-                accept=".json,application/json"
-                data-testid="import-file"
-                disabled={busy}
-                onChange={e => { void openFile(e.target.files?.[0]); e.target.value = '' }}
-                className="font-sans text-base file:min-h-12 file:px-5 file:rounded-xl file:border-0 file:bg-walnut file:text-white file:font-bold file:ml-3"
-              />
-            </label>
+              </p>
+              {/* The browser's own picker says «Choose File» in English — it is
+                  hidden, and this Arabic button opens it. */}
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  className={`min-h-14 px-6 inline-flex items-center rounded-2xl bg-walnut font-sans text-xl font-bold text-white cursor-pointer hover:bg-walnut-dark focus-within:ring-4 focus-within:ring-walnut/40 ${busy ? 'opacity-50 pointer-events-none' : ''}`}
+                >
+                  اختر ملفاً…
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    data-testid="import-file"
+                    disabled={busy}
+                    onChange={e => { const f = e.target.files?.[0]; setFileName(f?.name ?? null); void openFile(f); e.target.value = '' }}
+                    className="sr-only"
+                  />
+                </label>
+                <span className="font-sans text-lg text-walnut-light break-all" data-testid="import-file-name" dir="auto">
+                  {fileName ?? 'لم يُختر ملف بعد'}
+                </span>
+              </div>
+            </div>
           )}
 
           {errors.length > 0 && (

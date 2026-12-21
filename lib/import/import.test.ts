@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { parseImport } from './parseImport'
-import { displayTree, indexTree, matchImport, processingOrder, skipImpact, type Decision, type ExistingTree } from './match'
+import { displayTree, indexTree, lineageName, matchImport, processingOrder, skipImpact, type Decision, type ExistingTree } from './match'
 import { buildImportPlan, type ImportPayload } from './plan'
+import { firstName, firstNameKey, nameWords, sameName } from './names'
 import { FILE, link, marry, person, tree } from './fixtures'
 
 const parse = (obj: unknown) => parseImport(JSON.stringify(obj))
@@ -257,5 +258,104 @@ describe('buildImportPlan', () => {
     const a = buildImportPlan(file(), m, indexTree(tree()), newId)
     const b = buildImportPlan(file(), m, indexTree(tree()), newId)
     expect(b.payload).toEqual(a.payload)
+  })
+})
+
+describe('compound names («عبد الله» ≡ «عبدالله»)', () => {
+  const PAIRS: [string, string][] = [
+    ['عبد الله', 'عبدالله'], ['عبد الرحمن', 'عبدالرحمن'], ['علاء الدين', 'علاءالدين'],
+    ['أبو هريرة', 'أبوهريرة'], ['شرف الدين', 'شرفالدين'], ['مجد الدين', 'مجدالدين'], ['فضل الله', 'فضلالله'],
+  ]
+
+  it.each(PAIRS)('«%s» and «%s» are the same name', (spaced, joined) => {
+    expect(sameName(spaced, joined)).toBe(true)
+    expect(sameName(`${spaced} محمد`, `${joined}  محمد`)).toBe(true)
+    expect(firstNameKey(`${spaced} محمد`)).toBe(firstNameKey(joined))
+  })
+
+  it('the first name keeps a compound whole', () => {
+    expect(firstName('عبد الله محمد')).toBe('عبدالله')
+    expect(firstName('علاء الدين')).toBe('علاءالدين')
+    expect(firstName('أبو بكر سالم')).toBe('أبوبكر')
+    expect(firstName('أم كلثوم')).toBe('أمكلثوم')
+    expect(firstName('محمد عبد الله')).toBe('محمد')
+    expect(nameWords('محمد عبد الله شرف الدين')).toEqual(['محمد', 'عبدالله', 'شرفالدين'])
+    expect(firstName('عبد')).toBe('عبد')
+    expect(sameName('عبد الله', 'عبد الرحمن')).toBe(false)
+  })
+
+  // The spaced form in the tree, the joined form in the file (and vice versa).
+  const compoundTree = (): ExistingTree => ({
+    people: [
+      person('abd', 'عبد الله', 'male'),
+      person('amna', 'آمنة', 'female'),
+      person('alaa', 'علاء الدين', 'male', { mother_id: 'amna' }),
+      person('abo', 'أبو هريرة', 'male', { mother_id: 'amna' }),
+      person('fadl', 'فضلالله', 'male', { mother_id: 'amna' }),
+    ],
+    parentChild: [link('abd', 'alaa'), link('abd', 'abo'), link('abd', 'fadl')],
+    partnerships: [marry('abd', 'amna')],
+  })
+  const compoundFile = () => {
+    const r = parse({
+      format: 'family-tree-import', version: 1,
+      people: [
+        { key: 'm', name: 'آمنة', gender: 'female', match_only: true },
+        { key: 'h', name: 'عبدالله', gender: 'male' },
+        { key: 'c1', name: 'علاءالدين', father: 'h', mother: 'm' },
+        { key: 'c2', name: 'أبوهريرة', father: 'h', mother: 'm' },
+        { key: 'c3', name: 'فضل الله', father: 'h', mother: 'm' },
+        { key: 'c4', name: 'عبد الرحمن', father: 'h', mother: 'm' },
+      ],
+      marriages: [['h', 'm']],
+    })
+    if (!r.ok) throw new Error(r.errors.join('\n'))
+    return r.file
+  }
+
+  it('her husband «عبدالله» is the existing «عبد الله», and so are their children', () => {
+    const m = matchImport(compoundFile(), compoundTree())
+    expect(status(m, 'h')).toBe('existing')
+    expect(linked(m, 'h')).toBe('abd')
+    expect([status(m, 'c1'), status(m, 'c2'), status(m, 'c3')]).toEqual(['existing', 'existing', 'existing'])
+    expect(status(m, 'c4')).toBe('new')
+  })
+
+  it('a different second word, same compound first name → «ربما موجود»', () => {
+    const t = compoundTree()
+    t.people.find(p => p.id === 'alaa')!.name = 'علاء الدين سالم'
+    const m = matchImport(compoundFile(), t)
+    expect(status(m, 'c1')).toBe('probable')
+    expect(linked(m, 'c1')).toBe('alaa')
+  })
+
+  it('re-importing the joined spelling over the spaced one writes nothing', () => {
+    const f = compoundFile()
+    f.people = f.people.filter(p => p.key !== 'c4')
+    const t = compoundTree()
+    const m = matchImport(f, t)
+    const p = buildImportPlan(f, m, indexTree(t), ids())
+    expect(p.empty).toBe(true)
+    expect(p.payload).toEqual({ people: [], parent_child: [], partnerships: [], updates: [] })
+  })
+
+  it('the lineage label keeps compound names whole', () => {
+    const t: ExistingTree = {
+      people: [
+        person('g', 'شرف الدين', 'male'),
+        person('f', 'عبد الله', 'male'),
+        person('s', 'مجد الدين', 'male'),
+        person('d', 'سارة', 'female'),
+        person('x', 'فضل الله', 'male'),
+        person('y', 'ليلى', 'female'),
+      ],
+      parentChild: [link('g', 'f'), link('f', 's'), link('f', 'd'), link('x', 'y')],
+      partnerships: [],
+    }
+    const idx = indexTree(t)
+    expect(lineageName('s', idx)).toBe('مجد الدين بن عبدالله بن شرفالدين')
+    expect(lineageName('d', idx)).toBe('سارة بنت عبدالله بن شرفالدين')
+    expect(lineageName('y', idx)).toBe('ليلى بنت فضلالله')
+    expect(lineageName('g', idx)).toBe('شرف الدين')
   })
 })

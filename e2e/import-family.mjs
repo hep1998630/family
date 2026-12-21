@@ -100,6 +100,9 @@ await session('owner', async (page, state) => {
   check(text.includes(`موجود ✓ ${ar(4)}`) && text.includes(`جديد + ${ar(6)}`) && text.includes(`يحتاج قرارك ⚠ ${ar(1)}`),
     `summary «${text.trim()}»`)
   check(text.includes('ملف تجريبي'), 'the file\'s source is shown')
+  check(await page.getByText('اختر ملفاً…').isVisible() && ((await page.getByTestId('import-file').boundingBox())?.width ?? 0) <= 1,
+    'an Arabic «اختر ملفاً…» button instead of the browser\'s English picker')
+  check((await page.getByTestId('import-file-name').textContent()) === 'family.json', 'the chosen file\'s name is shown')
   const statuses = Object.fromEntries(await Promise.all(FILE.people.map(async p => [p.key, await statusOf(p.key)])))
   check(statuses.a === 'existing' && statuses.b === 'existing' && statuses.c === 'existing' && statuses.e === 'existing',
     'حسن, his wife and two children are matched')

@@ -51,7 +51,11 @@ people, a file that is too big.
 ## How people are matched
 
 Names are compared the way the site's search compares them (hamza forms,
-ة/ه, ى/ي, diacritics and extra spaces don't matter). Parents are looked at
+ة/ه, ى/ي, diacritics and extra spaces don't matter), and compound names
+match with or without their space: «عبد الله» = «عبدالله», «علاء الدين» =
+«علاءالدين», «أبو هريرة» = «أبوهريرة». The «first name» keeps a compound
+whole: «عبد …», «أبو …», «أم …» are joined to the next word, and «… الدين»,
+«… الله», «… الرحمن» to the word before. Parents are looked at
 before their children; a person who only appears as someone's husband or
 wife is looked at after that partner.
 
