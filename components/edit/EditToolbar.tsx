@@ -20,6 +20,8 @@ interface EditToolbarProps {
     otherSiteUrl?: string | null
     /** Opens «استيراد من ملف» (owner only). */
     onOpenImport?: () => void
+    /** Opens «دمج أشخاص مكررين» (owner only). */
+    onOpenMerge?: () => void
 }
 
 /** Save button + account menu, laid out inline inside the top bar. */
@@ -32,6 +34,7 @@ export default function EditToolbar({
     familyName = DEFAULT_FAMILY_NAME,
     otherSiteUrl = null,
     onOpenImport,
+    onOpenMerge,
 }: EditToolbarProps) {
     return (
         <>
@@ -42,6 +45,7 @@ export default function EditToolbar({
                 familyName={familyName}
                 otherSiteUrl={otherSiteUrl}
                 onOpenImport={onOpenImport}
+                onOpenMerge={onOpenMerge}
             />
             <button
                 onClick={onSave}
@@ -133,13 +137,14 @@ export function SaveErrorBanner({ saveError, failedDeleteName, onUndoDelete }: {
     )
 }
 
-function AccountMenu({ adminName, hasPendingChanges, isOwner, familyName, otherSiteUrl, onOpenImport }: {
+function AccountMenu({ adminName, hasPendingChanges, isOwner, familyName, otherSiteUrl, onOpenImport, onOpenMerge }: {
     adminName: string
     hasPendingChanges: boolean
     isOwner: boolean
     familyName: string
     otherSiteUrl: string | null
     onOpenImport?: () => void
+    onOpenMerge?: () => void
 }) {
     const router = useRouter()
     const [open, setOpen] = useState(false)
@@ -222,6 +227,14 @@ function AccountMenu({ adminName, hasPendingChanges, isOwner, familyName, otherS
                             className="min-h-12 rounded-xl border-2 border-walnut/30 font-sans text-base font-bold text-walnut hover:border-walnut"
                         >
                             استيراد من ملف
+                        </button>
+                    )}
+                    {isOwner && onOpenMerge && (
+                        <button
+                            onClick={() => { setOpen(false); onOpenMerge() }}
+                            className="min-h-12 rounded-xl border-2 border-walnut/30 font-sans text-base font-bold text-walnut hover:border-walnut"
+                        >
+                            دمج أشخاص مكررين
                         </button>
                     )}
                     {familyExport.button}

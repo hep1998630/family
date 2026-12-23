@@ -105,3 +105,6 @@ and empties the fields it filled. It is available until you close the
 import window. It refuses (and changes nothing) if, in the meantime,
 someone was linked to the imported people, or a saved view uses them —
 remove those first, or tidy up by hand.
+
+If an import (or anything else) left the same person in the tree twice,
+the two entries can be merged: see [MERGE.md](./MERGE.md).

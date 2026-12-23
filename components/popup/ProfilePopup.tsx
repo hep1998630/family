@@ -26,6 +26,8 @@ interface ProfilePopupProps {
   onDeletePerson: (id: string) => void
   /** Edit mode: open the saved-view builder starting at this person. */
   onCreateView?: (personId: string) => void
+  /** Owner only: open «دمج أشخاص مكررين» with this person chosen. */
+  onMerge?: (personId: string) => void
 }
 
 export default function ProfilePopup({
@@ -41,6 +43,7 @@ export default function ProfilePopup({
   onUpdatePerson,
   onDeletePerson,
   onCreateView,
+  onMerge,
 }: ProfilePopupProps) {
   const person = useMemo(
     () => people.find(p => p.id === personId) ?? null,
@@ -171,6 +174,22 @@ export default function ProfilePopup({
             "
           >
             إنشاء عرض لذرية هذا الشخص
+          </button>
+        </div>
+      )}
+
+      {isEditable && isOwner && onMerge && !person.is_shortcut && (
+        <div className="px-6 sm:px-8 pb-6 pt-4 border-t-2 border-slate-100">
+          <button
+            onClick={() => { onClose(); onMerge(person.id) }}
+            className="
+              w-full min-h-[52px] px-4 rounded-xl
+              border-2 border-walnut/30 text-walnut
+              font-sans text-base font-bold
+              hover:border-walnut hover:bg-parchment transition-colors duration-150
+            "
+          >
+            دمج مع شخص آخر
           </button>
         </div>
       )}

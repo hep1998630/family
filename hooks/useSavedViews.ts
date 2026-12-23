@@ -79,5 +79,18 @@ export function useSavedViews(initialViews: SavedViewRow[]) {
     return null
   }, [supabase, views])
 
-  return { views, create, update, remove, move }
+  /**
+   * Takes over changes the database already made (merge_people() moves a
+   * view to the kept person, undo_merge() moves it back) — no write here.
+   */
+  const applyServerChanges = useCallback((rows: Pick<SavedViewRow, 'id' | 'top_person_id' | 'partner_id'>[]) => {
+    if (!rows.length) return
+    const byId = new Map(rows.map(r => [r.id, r]))
+    setViews(vs => vs.map(v => {
+      const r = byId.get(v.id)
+      return r ? { ...v, top_person_id: r.top_person_id, partner_id: r.partner_id } : v
+    }))
+  }, [])
+
+  return { views, create, update, remove, move, applyServerChanges }
 }

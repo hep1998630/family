@@ -17,6 +17,7 @@ import SavedViewManager from '@/components/views/SavedViewManager'
 import ViewBuilder from '@/components/views/ViewBuilder'
 import PeopleListPanel from '@/components/edit/PeopleListPanel'
 import ImportFamilyModal from '@/components/import/ImportFamilyModal'
+import MergeModal from '@/components/merge/MergeModal'
 import { AskGenderModal, ConfirmRemovePartnerModal, NeedPartnerModal } from '@/components/edit/StepModals'
 import { useRoots } from '@/hooks/useRoots'
 import { usePeople } from '@/hooks/usePeople'
@@ -207,16 +208,18 @@ function TreeAppMain({
   // «استيراد من ملف» (owner only). After an import the page refreshes; the
   // first imported/matched person is shown once the fresh data has them.
   const [importOpen, setImportOpen] = useState(false)
+  // «دمج أشخاص مكررين» (owner only), optionally with one person chosen.
+  const [mergeFor, setMergeFor] = useState<{ personId: string | null } | null>(null)
   const [focusAfterImport, setFocusAfterImport] = useState<string | null>(null)
   const onImported = useCallback((focusId: string | null) => {
     setFocusAfterImport(focusId)
     router.refresh()
   }, [router])
   useEffect(() => {
-    if (!focusAfterImport || importOpen || !peopleById.has(focusAfterImport)) return
+    if (!focusAfterImport || importOpen || mergeFor || !peopleById.has(focusAfterImport)) return
     setFocusAfterImport(null)
     navigateToPerson(focusAfterImport)
-  }, [focusAfterImport, importOpen, peopleById, navigateToPerson])
+  }, [focusAfterImport, importOpen, mergeFor, peopleById, navigateToPerson])
 
   // A family created in this session has a temp id until Save writes it;
   // resolve through the draft so the branch stays open after saving.
@@ -637,6 +640,7 @@ function TreeAppMain({
                   familyName={familyName}
                   otherSiteUrl={otherSiteUrl}
                   onOpenImport={isOwner ? () => setImportOpen(true) : undefined}
+                  onOpenMerge={isOwner ? () => setMergeFor({ personId: null }) : undefined}
                 />
               </>
             )}
@@ -810,6 +814,7 @@ function TreeAppMain({
         onUpdatePerson={handleUpdatePerson}
         onDeletePerson={handleDeletePerson}
         onCreateView={isEditable ? topPersonId => openBuilder({ topPersonId }) : undefined}
+        onMerge={isEditable && isOwner ? personId => setMergeFor({ personId }) : undefined}
       />
 
       {/* ── Add Partner modal ── */}
@@ -875,6 +880,21 @@ function TreeAppMain({
         onConfirm={handleConfirmAddRoot}
         onCancel={handleCloseModal}
       />
+
+      {mergeFor && isOwner && (
+        <MergeModal
+          people={people}
+          parentChild={parentChildRows}
+          partnerships={partnerships}
+          roots={roots}
+          savedViews={savedViews}
+          hasPendingChanges={draft.hasPendingChanges}
+          initialPersonId={mergeFor.personId}
+          onClose={() => setMergeFor(null)}
+          onMerged={onImported}
+          onViewsChanged={savedViewsApi.applyServerChanges}
+        />
+      )}
 
       {importOpen && isOwner && (
         <ImportFamilyModal
