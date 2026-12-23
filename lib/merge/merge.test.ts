@@ -7,27 +7,27 @@ import { describeMerge, planMerge, type MergeTree } from './plan'
 
 // Made-up families only (the repository is public).
 //
-// Branch A: سعيد + حليمة → عبد الكريم, بشير. عبد الكريم + زهرة → نوال.
-//           بشير → فاطمة.
-// Branch B: ياسر → محمد, الطيب. محمد is married to «نوال عبدالكريم» (entered
+// Branch A: سعيد + حليمة → عبد الرحيم, منصور. عبد الرحيم + زهرة → نوال.
+//           منصور → فاطمة.
+// Branch B: ياسر → محمد, الطيب. محمد is married to «نوال عبدالرحيم» (entered
 //           as a wife from outside, no parents) with five children; الطيب to
-//           «فاطمة بشير سعيد».
+//           «فاطمة منصور سعيد».
 function families(): ExistingTree {
   const people: PersonRow[] = [
     person('saeed', 'سعيد', 'male'), person('halima', 'حليمة', 'female'),
-    person('akarim', 'عبد الكريم', 'male', { mother_id: 'halima' }),
-    person('bashir', 'بشير', 'male', { mother_id: 'halima' }),
+    person('arahim', 'عبد الرحيم', 'male', { mother_id: 'halima' }),
+    person('mansour', 'منصور', 'male', { mother_id: 'halima' }),
     person('zahra', 'زهرة', 'female'),
     person('nawal', 'نوال', 'female', { mother_id: 'zahra' }),
     person('fatima', 'فاطمة', 'female'),
     person('yaser', 'ياسر', 'male', { root_id: 'B' }),
     person('mohammed', 'محمد', 'male', { root_id: 'B' }),
     person('tayeb', 'الطيب', 'male', { root_id: 'B' }),
-    person('nawal2', 'نوال عبدالكريم', 'female', { root_id: 'B' }),
-    person('fatima2', 'فاطمة بشير سعيد', 'female', { root_id: 'B' }),
+    person('nawal2', 'نوال عبدالرحيم', 'female', { root_id: 'B' }),
+    person('fatima2', 'فاطمة منصور سعيد', 'female', { root_id: 'B' }),
   ]
   const parentChild = [
-    link('saeed', 'akarim'), link('saeed', 'bashir'), link('akarim', 'nawal'), link('bashir', 'fatima'),
+    link('saeed', 'arahim'), link('saeed', 'mansour'), link('arahim', 'nawal'), link('mansour', 'fatima'),
     link('yaser', 'mohammed'), link('yaser', 'tayeb'),
   ]
   for (let i = 1; i <= 5; i++) {
@@ -36,28 +36,28 @@ function families(): ExistingTree {
   }
   return {
     people, parentChild,
-    partnerships: [marry('saeed', 'halima'), marry('akarim', 'zahra'), marry('mohammed', 'nawal2'), marry('tayeb', 'fatima2')],
+    partnerships: [marry('saeed', 'halima'), marry('arahim', 'zahra'), marry('mohammed', 'nawal2'), marry('tayeb', 'fatima2')],
   }
 }
 const pairs = (t: ExistingTree) => findDuplicates(t).map(p => `${p.keepId}<${p.dropId}:${p.rule}`)
 
 describe('findDuplicates', () => {
-  it('«نوال عبدالكريم» is «نوال» + her father «عبد الكريم»; «فاطمة بشير سعيد» adds the grandfather', () => {
+  it('«نوال عبدالرحيم» is «نوال» + her father «عبد الرحيم»; «فاطمة منصور سعيد» adds the grandfather', () => {
     const found = findDuplicates(families())
     expect(found.map(p => `${p.keepId}<${p.dropId}:${p.rule}`)).toEqual(['nawal<nawal2:lineage', 'fatima<fatima2:lineage'])
-    expect(found[0].reason).toBe('الاسم مع اسم الأب: «نوال عبدالكريم» = نوال بنت عبدالكريم')
-    expect(found[1].reason).toBe('الاسم مع اسم الأب: «فاطمة بشير سعيد» = فاطمة بنت بشير بن سعيد')
+    expect(found[0].reason).toBe('الاسم مع اسم الأب: «نوال عبدالرحيم» = نوال بنت عبدالرحيم')
+    expect(found[1].reason).toBe('الاسم مع اسم الأب: «فاطمة منصور سعيد» = فاطمة بنت منصور بن سعيد')
   })
 
   it('spacing, hamza and «بنت» do not matter', () => {
-    for (const name of ['نوال عبد الكريم', 'نوال  عبدالكريم', 'نوال بنت عبد الكريم', 'نوال عبدالكريم سعيد']) {
+    for (const name of ['نوال عبد الرحيم', 'نوال  عبدالرحيم', 'نوال بنت عبد الرحيم', 'نوال عبدالرحيم سعيد']) {
       const t = families()
       t.people.find(p => p.id === 'nawal2')!.name = name
       expect(pairs(t)).toContain('nawal<nawal2:lineage')
     }
     const t = families()
-    t.people.find(p => p.id === 'akarim')!.name = 'عبدالكريم'
-    t.people.find(p => p.id === 'nawal2')!.name = 'نوال عبد الكريم'
+    t.people.find(p => p.id === 'arahim')!.name = 'عبدالرحيم'
+    t.people.find(p => p.id === 'nawal2')!.name = 'نوال عبد الرحيم'
     expect(pairs(t)).toContain('nawal<nawal2:lineage')
   })
 
@@ -146,7 +146,7 @@ describe('planMerge', () => {
 
   it('نوال: her five children and her marriage move to her; nothing conflicts', () => {
     const t = withViews(families())
-    t.people.push(person('nawal2s', 'نوال عبدالكريم', 'female', { is_shortcut: true, original_person_id: 'nawal2' }))
+    t.people.push(person('nawal2s', 'نوال عبدالرحيم', 'female', { is_shortcut: true, original_person_id: 'nawal2' }))
     t.people.find(p => p.id === 'nawal2')!.birth_date = '1960'
     const plan = planMerge(t, 'nawal', 'nawal2')!
     expect(plan.conflicts).toEqual([])
@@ -184,7 +184,7 @@ describe('planMerge', () => {
     expect(planMerge(t, 'mohammed', 'nawal2')!.conflicts).toContain('هما زوجان — لا يمكن دمج زوجين.')
     expect(planMerge(t, 'saeed', 'nawal')!.conflicts).toContain('أحدهما من أصول الآخر (أب أو جد…).')
     t.parentChild.push(link('hasan', 'nawal2'))
-    expect(planMerge(t, 'nawal', 'nawal2')!.conflicts).toEqual(['الأب مختلف: عبد الكريم / حسن'])
+    expect(planMerge(t, 'nawal', 'nawal2')!.conflicts).toEqual(['الأب مختلف: عبد الرحيم / حسن'])
     const u = families()
     u.people.find(p => p.id === 'nawal2')!.mother_id = 'halima'
     expect(planMerge(u, 'nawal', 'nawal2')!.conflicts).toEqual(['الأم مختلفة: زهرة / حليمة'])

@@ -1,9 +1,9 @@
 // lib/merge/findDuplicates.ts — pairs of entries that are probably the same
 // real person (see MERGE.md). Pure: no database, no React.
 //
-// The usual case: a daughter of one branch, «نوال» (child of عبد الكريم), was
+// The usual case: a daughter of one branch, «نوال» (child of عبد الرحيم), was
 // also entered in her husband's branch as a wife from outside, under her
-// full name «نوال عبدالكريم». Strongest suggestions first, each with its
+// full name «نوال عبدالرحيم». Strongest suggestions first, each with its
 // reason in Arabic. Pairs that could never be merged (different genders,
 // one the other's ancestor, a couple, two different fathers or mothers)
 // are not suggested.
@@ -26,7 +26,7 @@ export interface DuplicatePair {
   reason: string
 }
 
-/** «بن» / «بنت» / «ابن» between the names don't matter: «نوال بنت عبدالكريم» ≡ «نوال عبدالكريم». */
+/** «بن» / «بنت» / «ابن» between the names don't matter: «نوال بنت عبدالرحيم» ≡ «نوال عبدالرحيم». */
 const CONNECTORS = new Set(['بن', 'بنت', 'ابن'])
 const lineageKey = (name: string) =>
   compactName(name.trim().split(/\s+/).filter(w => !CONNECTORS.has(normalizeArabic(w))).join(' '))
