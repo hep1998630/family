@@ -30,8 +30,11 @@ Supabase dashboard → **SQL Editor** → open each file in
    «إعدادات الموقع» (page title, header, home-screen name, exports)
 9. `009_import_family.sql` — «استيراد من ملف»: the owner adds people from
    a file in one step, and can undo it (see [IMPORT.md](./IMPORT.md))
+10. `010_merge_people.sql` — «دمج أشخاص مكررين»: the owner merges two
+    entries of the same person in one step, and can undo it (see
+    [MERGE.md](./MERGE.md))
 
-All nine must be run, in order — each depends on the schema the previous
+All ten must be run, in order — each depends on the schema the previous
 one created. **004 is not optional**: since 2026-05-30, new Supabase
 projects no longer auto-grant table access to the API, so without it every
 request from the app fails with a permission error that looks exactly
@@ -53,6 +56,9 @@ Without `008_site_settings.sql`, the site still works and is called
 Without `009_import_family.sql`, everything else works, but «استيراد من
 ملف» says the import isn't set up in the database yet — run it in
 **both** Supabase projects before publishing the version that has it.
+Without `010_merge_people.sql`, everything else works, but «دمج أشخاص
+مكررين» says merging isn't set up in the database yet — run it in **both**
+Supabase projects before publishing the version that has it.
 
 **Running two family sites?** Every new migration must be run in **both**
 Supabase projects (see «إضافة شجرة عائلة ثانية» below).
@@ -122,7 +128,7 @@ Nothing is shared between the two except the code.
 
 1. **Create the second Supabase project.** [supabase.com/dashboard](https://supabase.com/dashboard)
    → New project. The free plan allows two active projects.
-2. **Run the migrations** `001` → `009`, in order, in the new project's
+2. **Run the migrations** `001` → `010`, in order, in the new project's
    **SQL Editor** (step 2 above), and **create the `avatars` bucket**
    (step 3).
 3. **Dashboard settings** in the new project, as in
