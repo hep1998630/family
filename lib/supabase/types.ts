@@ -271,6 +271,9 @@ export type Database = {
       // From 009_import_family.sql — the owner adds people from a file, and undoes it.
       import_family: { Args: { p: Json }; Returns: Json }
       undo_import: { Args: { p: Json }; Returns: Json }
+      // From 010_merge_people.sql — the owner merges two entries of one person, and undoes it.
+      merge_people: { Args: { p: Json }; Returns: Json }
+      undo_merge: { Args: { s: Json }; Returns: Json }
     }
     Enums: { [_ in never]: never }
     CompositeTypes: { [_ in never]: never }
