@@ -16,6 +16,7 @@ import SavedViewPanel from '@/components/views/SavedViewPanel'
 import SavedViewManager from '@/components/views/SavedViewManager'
 import ViewBuilder from '@/components/views/ViewBuilder'
 import PeopleListPanel from '@/components/edit/PeopleListPanel'
+import ImportFamilyModal from '@/components/import/ImportFamilyModal'
 import { AskGenderModal, ConfirmRemovePartnerModal, NeedPartnerModal } from '@/components/edit/StepModals'
 import { useRoots } from '@/hooks/useRoots'
 import { usePeople } from '@/hooks/usePeople'
@@ -202,6 +203,20 @@ function TreeAppMain({
     setPendingFocusId(personId)
     focusFamilyRef.current(personId)
   }, [peopleById, people, parentChildRows, setSelectedRootId])
+
+  // «استيراد من ملف» (owner only). After an import the page refreshes; the
+  // first imported/matched person is shown once the fresh data has them.
+  const [importOpen, setImportOpen] = useState(false)
+  const [focusAfterImport, setFocusAfterImport] = useState<string | null>(null)
+  const onImported = useCallback((focusId: string | null) => {
+    setFocusAfterImport(focusId)
+    router.refresh()
+  }, [router])
+  useEffect(() => {
+    if (!focusAfterImport || importOpen || !peopleById.has(focusAfterImport)) return
+    setFocusAfterImport(null)
+    navigateToPerson(focusAfterImport)
+  }, [focusAfterImport, importOpen, peopleById, navigateToPerson])
 
   // A family created in this session has a temp id until Save writes it;
   // resolve through the draft so the branch stays open after saving.
@@ -621,6 +636,7 @@ function TreeAppMain({
                   isOwner={isOwner}
                   familyName={familyName}
                   otherSiteUrl={otherSiteUrl}
+                  onOpenImport={isOwner ? () => setImportOpen(true) : undefined}
                 />
               </>
             )}
@@ -859,6 +875,17 @@ function TreeAppMain({
         onConfirm={handleConfirmAddRoot}
         onCancel={handleCloseModal}
       />
+
+      {importOpen && isOwner && (
+        <ImportFamilyModal
+          people={people}
+          parentChild={parentChildRows}
+          partnerships={partnerships}
+          hasPendingChanges={draft.hasPendingChanges}
+          onClose={() => setImportOpen(false)}
+          onImported={onImported}
+        />
+      )}
     </>
   )
 }

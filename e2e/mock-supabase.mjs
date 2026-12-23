@@ -173,6 +173,82 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
       return send(res, 204)
     }
 
+    // ── RPC: import_family / undo_import (009) — mirrors the SQL: owner only,
+    //    existing rows are left alone, marriages checked in both orders,
+    //    updates only fill empty fields, undo refuses once others link in. ──
+    if (url.pathname === '/rest/v1/rpc/import_family' || url.pathname === '/rest/v1/rpc/undo_import') {
+      const name = url.pathname.split('/').pop()
+      log.push({ table: 'rpc', method: name, body: raw.toString() })
+      const signedIn = (req.headers.authorization ?? '') === `Bearer ${TOKEN}`
+      const me = signedIn ? db.admins.find(a => a.id === USER.id) : null
+      if (me?.role !== 'owner') {
+        return send(res, 400, { message: name === 'import_family' ? 'فقط مالك الموقع يمكنه الاستيراد' : 'فقط مالك الموقع يمكنه التراجع عن الاستيراد', code: '42501' })
+      }
+      const { p = {} } = JSON.parse(raw.toString() || '{}')
+      if (name === 'import_family') {
+        const created = { people: [], parent_child: [], partnerships: [], updates: [] }
+        for (const r of p.people ?? []) {
+          if (db.people.some(x => x.id === r.id)) continue
+          db.people.push({
+            id: r.id, name: r.name.trim(), nickname: null, birth_date: null, bio: null, photo_url: null,
+            mother_id: null, root_id: r.root_id, gender: r.gender ?? null, is_shortcut: false,
+            original_person_id: null, canvas_x: 0, canvas_y: 0, created_at: now(), updated_at: now(),
+          })
+          created.people.push(r.id)
+        }
+        for (const r of p.people ?? []) {
+          const row = created.people.includes(r.id) && db.people.find(x => x.id === r.id)
+          if (row && r.mother_id) row.mother_id = r.mother_id
+        }
+        for (const r of p.parent_child ?? []) {
+          if (db.parent_child.some(x => x.id === r.id || (x.parent_id === r.parent_id && x.child_id === r.child_id))) continue
+          db.parent_child.push({ id: r.id, parent_id: r.parent_id, child_id: r.child_id, created_at: now() })
+          created.parent_child.push(r.id)
+        }
+        for (const r of p.partnerships ?? []) {
+          const pair = x => (x.person_a_id === r.person_a_id && x.person_b_id === r.person_b_id) || (x.person_a_id === r.person_b_id && x.person_b_id === r.person_a_id)
+          if (db.partnerships.some(x => x.id === r.id || pair(x))) continue
+          db.partnerships.push({ id: r.id, person_a_id: r.person_a_id, person_b_id: r.person_b_id, created_at: now() })
+          created.partnerships.push(r.id)
+        }
+        for (const u of p.updates ?? []) {
+          const row = db.people.find(x => x.id === u.id)
+          if (!row) continue
+          const filled = {}
+          if (u.mother_id && row.mother_id === null) { row.mother_id = u.mother_id; filled.mother_id = u.mother_id }
+          if (u.gender && row.gender === null) { row.gender = u.gender; filled.gender = u.gender }
+          if (Object.keys(filled).length) created.updates.push({ id: u.id, ...filled })
+        }
+        return send(res, 200, {
+          people: created.people.length, parent_child: created.parent_child.length,
+          partnerships: created.partnerships.length, updates: created.updates.length, created,
+        })
+      }
+      // undo_import
+      const ids = p.people ?? [], links = p.parent_child ?? [], marriages = p.partnerships ?? []
+      const fills = new Map((p.updates ?? []).map(u => [u.id, u]))
+      const linked = db.parent_child.some(r => !links.includes(r.id) && (ids.includes(r.parent_id) || ids.includes(r.child_id)))
+        || db.partnerships.some(r => !marriages.includes(r.id) && (ids.includes(r.person_a_id) || ids.includes(r.person_b_id)))
+        || db.people.some(x => ids.includes(x.original_person_id))
+        || db.people.some(x => !ids.includes(x.id) && ids.includes(x.mother_id) && fills.get(x.id)?.mother_id !== x.mother_id)
+        || db.saved_views.some(v => ids.includes(v.top_person_id) || ids.includes(v.partner_id))
+      if (linked) return send(res, 400, { message: 'لا يمكن التراجع: أُضيفت روابط أو أشخاص لهؤلاء بعد الاستيراد. احذفها أولاً أو عدّل يدوياً.', code: '23503' })
+      for (const x of db.people) {
+        const f = fills.get(x.id)
+        if (f?.mother_id && x.mother_id === f.mother_id) x.mother_id = null
+        if (f?.gender && x.gender === f.gender) x.gender = null
+      }
+      const before = { people: db.people.length, parent_child: db.parent_child.length, partnerships: db.partnerships.length }
+      db.partnerships = db.partnerships.filter(r => !marriages.includes(r.id))
+      db.parent_child = db.parent_child.filter(r => !links.includes(r.id))
+      db.people = db.people.filter(x => !ids.includes(x.id))
+      return send(res, 200, {
+        people: before.people - db.people.length,
+        parent_child: before.parent_child - db.parent_child.length,
+        partnerships: before.partnerships - db.partnerships.length,
+      })
+    }
+
     const rpc = url.pathname.match(/^\/rest\/v1\/rpc\/(is_owner|is_admin)$/)
     if (rpc) {
       const signedIn = (req.headers.authorization ?? '') === `Bearer ${TOKEN}`

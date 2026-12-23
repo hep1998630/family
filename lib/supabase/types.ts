@@ -268,6 +268,9 @@ export type Database = {
       is_owner: { Args: Record<PropertyKey, never>; Returns: boolean }
       // From 007_delete_person.sql — the owner deletes a person and their links at once.
       delete_person: { Args: { p_id: string }; Returns: undefined }
+      // From 009_import_family.sql — the owner adds people from a file, and undoes it.
+      import_family: { Args: { p: Json }; Returns: Json }
+      undo_import: { Args: { p: Json }; Returns: Json }
     }
     Enums: { [_ in never]: never }
     CompositeTypes: { [_ in never]: never }
