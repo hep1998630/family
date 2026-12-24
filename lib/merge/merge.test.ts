@@ -45,8 +45,12 @@ describe('findDuplicates', () => {
   it('«نوال عبدالرحيم» is «نوال» + her father «عبد الرحيم»; «فاطمة منصور سعيد» adds the grandfather', () => {
     const found = findDuplicates(families())
     expect(found.map(p => `${p.keepId}<${p.dropId}:${p.rule}`)).toEqual(['nawal<nawal2:lineage', 'fatima<fatima2:lineage'])
-    expect(found[0].reason).toBe('الاسم مع اسم الأب: «نوال عبدالرحيم» = نوال بنت عبدالرحيم')
-    expect(found[1].reason).toBe('الاسم مع اسم الأب: «فاطمة منصور سعيد» = فاطمة بنت منصور بن سعيد')
+    expect(found[0].reason).toBe('تظهر مرتين: مرة ابنةً لعبدالرحيم، ومرة زوجةً لمحمد باسم «نوال عبدالرحيم» بلا والدين.')
+    expect(found[1].reason).toBe('تظهر مرتين: مرة ابنةً لمنصور، ومرة زوجةً للطيب باسم «فاطمة منصور سعيد» بلا والدين.')
+    expect(found.map(p => p.strength)).toEqual(['review', 'review'])
+    // With the branch's name.
+    expect(findDuplicates(families(), undefined, [{ id: 'R', name: 'سعيد' }])[0].reason)
+      .toBe('تظهر مرتين: مرة ابنةً لعبدالرحيم (في فرع سعيد)، ومرة زوجةً لمحمد باسم «نوال عبدالرحيم» بلا والدين.')
   })
 
   it('spacing, hamza and «بنت» do not matter', () => {
@@ -76,11 +80,11 @@ describe('findDuplicates', () => {
       parentChild: [], partnerships: [],
     })
     const partner = base(); partner.partnerships = [marry('s1', 'w'), marry('w', 's2')]
-    expect(findDuplicates(partner)[0]).toMatchObject({ rule: 'sharedLink', reason: 'الاسم نفسه، والزوج/الزوجة نفسه: منى' })
+    expect(findDuplicates(partner)[0]).toMatchObject({ rule: 'sharedLink', reason: 'الاثنان متزوجان من منى', strength: 'strong' })
     const parent = base(); parent.parentChild = [link('f', 's1'), link('f', 's2')]
-    expect(findDuplicates(parent)[0]).toMatchObject({ rule: 'sharedLink', reason: 'الاسم نفسه، والوالد نفسه: رائد' })
+    expect(findDuplicates(parent)[0]).toMatchObject({ rule: 'sharedLink', reason: 'الاثنان أبناء لرائد', strength: 'strong' })
     const child = base(); child.parentChild = [link('s1', 'c'), link('s2', 'c')]
-    expect(findDuplicates(child)[0]).toMatchObject({ rule: 'sharedLink', reason: 'الاسم نفسه، والابن نفسه: زيد' })
+    expect(findDuplicates(child)[0]).toMatchObject({ rule: 'sharedLink', reason: 'الاثنان والدان لزيد', strength: 'strong' })
     // Same name, nothing in common: not suggested.
     expect(findDuplicates(base())).toEqual([])
   })
@@ -92,7 +96,7 @@ describe('findDuplicates', () => {
     }
     const found = findDuplicates(t)
     expect(found.map(p => p.rule)).toEqual(['sameSpouseName', 'sameSpouseName'])
-    expect(found[0].reason).toBe('الاسم نفسه، ولكلٍّ منهما زوج/زوجة باسم «هدى»')
+    expect(found[0]).toMatchObject({ reason: 'زوجة كلٍّ منهما اسمها هدى (شخصان مختلفان في الشجرة)', strength: 'review' })
   })
 
   it('never: different genders, an ancestor, a married couple, a shortcut', () => {
@@ -134,7 +138,8 @@ describe('findDuplicates', () => {
     t.people.push(...fam.people); t.parentChild.push(...fam.parentChild); t.partnerships.push(...fam.partnerships)
     const found = findDuplicates(t)
     expect(found).toHaveLength(MAX_SUGGESTIONS)
-    expect(found.slice(0, 2).map(p => p.rule)).toEqual(['lineage', 'lineage'])
+    // The 250 shared-parent pairs are strong, so they come before the two «يحتاج مراجعة».
+    expect(found.every(p => p.strength === 'strong')).toBe(true)
   })
 })
 

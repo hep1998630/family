@@ -6,12 +6,17 @@
 // shows blocking conflicts in red; merge_people() (migration 010) does it
 // in one step, and it can be undone until this screen closes.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { indexTree, lineageName, type TreeIndex } from '@/lib/import/match'
+import { describePerson, describeText, type PersonDescription } from '@/lib/merge/describePerson'
 import { findDuplicates, type DuplicatePair } from '@/lib/merge/findDuplicates'
 import { defaultKeep, describeMerge, planMerge } from '@/lib/merge/plan'
+import { STRENGTH_LABEL } from '@/lib/merge/reasons'
+import { countSuggestions, pairKey, reviewText } from '@/lib/merge/review'
+import PersonDetails from '@/components/merge/PersonDetails'
 import { matchesArabic, normalizeArabic } from '@/lib/search/arabic'
 import type { Json, ParentChildRow, PartnershipRow, PersonRow, RootRow, SavedViewRow } from '@/lib/supabase/types'
 
@@ -20,6 +25,15 @@ const ar = (n: number) => n.toLocaleString('ar-EG')
 /** The part of merge_people()'s snapshot the page uses: saved views as they were. */
 interface MergeSnapshot { saved_views: { id: string; top_person_id: string; partner_id: string | null }[] }
 const btn = 'min-h-12 px-5 rounded-xl border-2 font-sans text-lg font-bold disabled:opacity-50'
+
+// «ليسا نفس الشخص»: kept in this browser only (a convenience, no database).
+const DISMISSED_KEY = 'family-tree:merge-dismissed'
+function loadDismissed(): Set<string> {
+  try { return new Set(JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '[]')) } catch { return new Set() }
+}
+function saveDismissed(keys: Set<string>) {
+  try { localStorage.setItem(DISMISSED_KEY, JSON.stringify([...keys])) } catch { /* private window: forget on close */ }
+}
 
 export default function MergeModal({
   people, parentChild, partnerships, roots, savedViews, hasPendingChanges, initialPersonId = null, onClose, onMerged, onViewsChanged,
@@ -40,11 +54,72 @@ export default function MergeModal({
 }) {
   const tree = useMemo(() => ({ people, parentChild, partnerships, savedViews }), [people, parentChild, partnerships, savedViews])
   const idx = useMemo(() => indexTree(tree), [tree])
-  const suggestions = useMemo(() => findDuplicates(tree, idx), [tree, idx])
+  const suggestions = useMemo(() => findDuplicates(tree, idx, roots), [tree, idx, roots])
+  const basePath = usePathname() || '/edit'
+  // One description per person, worked out when first shown.
+  const describe = useMemo(() => {
+    const cache = new Map<string, PersonDescription | null>()
+    return (id: string) => {
+      if (!cache.has(id)) cache.set(id, describePerson(id, idx, roots))
+      return cache.get(id) ?? null
+    }
+  }, [idx, roots])
+
+  // ── The suggestion list: search, branch filter, dismissals ──
+  const [query, setQuery] = useState('')
+  const [branch, setBranch] = useState('')
+  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set())
+  useEffect(() => { setDismissed(loadDismissed()) }, [])
+  const dismiss = useCallback((s: DuplicatePair) => setDismissed(prev => {
+    const next = new Set(prev).add(pairKey(s.keepId, s.dropId))
+    saveDismissed(next)
+    return next
+  }), [])
+  const showDismissed = () => { setDismissed(new Set()); saveDismissed(new Set()) }
+  const pending = useMemo(() => suggestions.filter(s => !dismissed.has(pairKey(s.keepId, s.dropId))), [suggestions, dismissed])
+  const hiddenCount = suggestions.length - pending.length
+  const visible = useMemo(() => pending.filter(s => {
+    const a = describe(s.keepId), b = describe(s.dropId)
+    if (!a || !b) return false
+    if (branch && a.rootId !== branch && b.rootId !== branch) return false
+    return !normalizeArabic(query) || matchesArabic(`${describeText(a)}\n${describeText(b)}`, query)
+  }), [pending, describe, branch, query])
+  const branchesInList = useMemo(() => {
+    const ids = new Set(suggestions.flatMap(s => [describe(s.keepId)?.rootId, describe(s.dropId)?.rootId]))
+    return roots.filter(r => ids.has(r.id))
+  }, [suggestions, describe, roots])
+
+  // «نسخ للمراجعة»: the pending suggestions (not the dismissed ones) as plain text.
+  const [copied, setCopied] = useState<string | null>(null)
+  const reviewItems = () => pending.flatMap(pair => {
+    const keep = describe(pair.keepId), drop = describe(pair.dropId)
+    return keep && drop ? [{ pair, keep, drop }] : []
+  })
+  const copyForReview = async () => {
+    const text = reviewText(reviewItems())
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied('تم النسخ — الصقه في رسالة لمن سيراجع.')
+    } catch {
+      setCopied('تعذّر النسخ — استخدم «تنزيل ملف نصي».')
+    }
+  }
+  const downloadForReview = () => {
+    const url = URL.createObjectURL(new Blob([reviewText(reviewItems())], { type: 'text/plain;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'اقتراحات-الدمج.txt'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
 
   const [tab, setTab] = useState<'suggest' | 'manual'>(initialPersonId ? 'manual' : 'suggest')
   const [manual, setManual] = useState<[string | null, string | null]>([initialPersonId, null])
   const [pair, setPair] = useState<{ keepId: string; dropId: string; reason?: string } | null>(null)
+  const keepD = pair ? describe(pair.keepId) : null
+  const dropD = pair ? describe(pair.dropId) : null
   const [nameChoice, setNameChoice] = useState<'keep' | 'drop' | 'typed'>('keep')
   const [typedName, setTypedName] = useState('')
   const [stage, setStage] = useState<'choose' | 'saving' | 'done' | 'undoing' | 'undone'>('choose')
@@ -143,7 +218,7 @@ export default function MergeModal({
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
-        <div className="mx-auto max-w-3xl flex flex-col gap-4">
+        <div className="mx-auto max-w-5xl flex flex-col gap-4">
           {(stage === 'done' || stage === 'undoing' || stage === 'undone') && mergedNames && (
             <div role="status" data-testid="merge-result" className="bg-white rounded-2xl border-2 border-green-300 p-5 flex flex-col gap-3">
               {stage === 'undone' ? (
@@ -169,16 +244,16 @@ export default function MergeModal({
           {plan && pair ? (
             <section data-testid="merge-preview" className="bg-white rounded-2xl border-2 border-slate-200 p-4 flex flex-col gap-4">
               {pair.reason && <p className="font-sans text-base text-walnut-light">{pair.reason}</p>}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <PersonCard title="سيبقى:" tone="keep" id={plan.keep.id} idx={idx} roots={roots} />
-                <PersonCard title="سيُحذف:" tone="drop" id={plan.drop.id} idx={idx} roots={roots} />
+              <div className="grid gap-3 md:grid-cols-2">
+                {keepD && <PersonDetails d={keepD} title="سيبقى" tone="keep" basePath={basePath} />}
+                {dropD && <PersonDetails d={dropD} title="سيُحذف" tone="drop" basePath={basePath} />}
               </div>
               <button
                 disabled={busy}
                 onClick={() => choose(plan.drop.id, plan.keep.id, pair.reason)}
                 className={`${btn} self-start border-walnut/40 text-walnut`}
               >
-                ⇄ تبديل: أبقِ «{plan.drop.name}» بدلاً منه
+                ⇄ اعكس: أبقِ «{plan.drop.name}» بدلاً منه
               </button>
 
               <fieldset className="flex flex-col gap-2">
@@ -246,17 +321,67 @@ export default function MergeModal({
                 suggestions.length === 0 ? (
                   <p className="bg-white rounded-2xl border-2 border-slate-200 p-5 font-sans text-lg text-charcoal">لا توجد اقتراحات — لم نجد أشخاصاً يبدو أنهم مكررون.</p>
                 ) : (
-                  <ul className="flex flex-col gap-3">
-                    {suggestions.map(s => (
-                      <Suggestion key={`${s.keepId}|${s.dropId}`} s={s} idx={idx} roots={roots} onReview={() => choose(s.keepId, s.dropId, s.reason)} />
-                    ))}
-                  </ul>
+                  <>
+                    <div className="bg-white rounded-2xl border-2 border-slate-200 p-4 flex flex-col gap-3">
+                      <div className="flex flex-col md:flex-row gap-3">
+                        <label className="flex-1 flex flex-col gap-1">
+                          <span className="font-sans text-base font-semibold text-charcoal">بحث بالاسم</span>
+                          <input
+                            type="search"
+                            value={query}
+                            onChange={e => setQuery(e.target.value)}
+                            placeholder="أي اسم في البطاقتين…"
+                            data-testid="merge-search"
+                            className="min-h-12 px-4 rounded-xl border-2 border-slate-300 font-sans text-lg bg-white"
+                          />
+                        </label>
+                        <label className="md:w-64 flex flex-col gap-1">
+                          <span className="font-sans text-base font-semibold text-charcoal">الفرع</span>
+                          <select
+                            value={branch}
+                            onChange={e => setBranch(e.target.value)}
+                            data-testid="merge-branch"
+                            className="min-h-12 px-3 rounded-xl border-2 border-slate-300 font-sans text-lg bg-white"
+                          >
+                            <option value="">كل الفروع</option>
+                            {branchesInList.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <p className="flex-1 font-sans text-lg font-bold text-charcoal" data-testid="merge-count">{countSuggestions(visible.length)}</p>
+                        {hiddenCount > 0 && (
+                          <button onClick={showDismissed} className={`${btn} border-slate-300 text-slate-700`}>
+                            إظهار المخفية ({ar(hiddenCount)})
+                          </button>
+                        )}
+                        <button onClick={copyForReview} disabled={!pending.length} className={`${btn} border-walnut/40 text-walnut`}>نسخ للمراجعة</button>
+                        <button onClick={downloadForReview} disabled={!pending.length} className={`${btn} border-walnut/40 text-walnut`}>تنزيل ملف نصي</button>
+                      </div>
+                      {copied && <p role="status" className="font-sans text-base text-green-800">{copied}</p>}
+                    </div>
+                    {visible.length === 0 ? (
+                      <p className="bg-white rounded-2xl border-2 border-slate-200 p-5 font-sans text-lg text-charcoal">لا اقتراحات تطابق البحث.</p>
+                    ) : (
+                      <ul className="flex flex-col gap-4">
+                        {visible.map(s => {
+                          const a = describe(s.keepId), b = describe(s.dropId)
+                          return a && b ? (
+                            <Suggestion key={pairKey(s.keepId, s.dropId)} s={s} a={a} b={b} basePath={basePath}
+                              onReview={() => choose(s.keepId, s.dropId, s.reason)} onDismiss={() => dismiss(s)} />
+                          ) : null
+                        })}
+                      </ul>
+                    )}
+                  </>
                 )
               ) : (
                 <div className="flex flex-col gap-3">
                   <p className="font-sans text-lg text-charcoal">اختر الشخصين اللذين هما الشخص نفسه:</p>
-                  <PersonPicker label="الشخص الأول" testId="merge-pick-a" value={manual[0]} onChange={id => chooseManual(0, id)} idx={idx} roots={roots} />
-                  <PersonPicker label="الشخص الثاني" testId="merge-pick-b" value={manual[1]} onChange={id => chooseManual(1, id)} idx={idx} roots={roots} />
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <PersonPicker label="الشخص الأول" testId="merge-pick-a" value={manual[0]} onChange={id => chooseManual(0, id)} idx={idx} describe={describe} basePath={basePath} />
+                    <PersonPicker label="الشخص الثاني" testId="merge-pick-b" value={manual[1]} onChange={id => chooseManual(1, id)} idx={idx} describe={describe} basePath={basePath} />
+                  </div>
                 </div>
               )}
             </>
@@ -268,50 +393,33 @@ export default function MergeModal({
   )
 }
 
-function details(id: string, idx: TreeIndex, roots: RootRow[]) {
-  const p = idx.byId.get(id)!
-  return {
-    person: p,
-    lineage: lineageName(id, idx),
-    branch: roots.find(r => r.id === p.root_id)?.name ?? '',
-    spouses: idx.partnersOf(id).map(s => s.name),
-    parents: idx.parentsOf(id).length,
-    children: idx.childrenOf(id).length,
-  }
-}
-
-function PersonCard({ id, idx, roots, title, tone }: { id: string; idx: TreeIndex; roots: RootRow[]; title?: string; tone?: 'keep' | 'drop' }) {
-  const d = details(id, idx, roots)
-  const border = tone === 'keep' ? 'border-green-300 bg-green-50' : tone === 'drop' ? 'border-red-200 bg-red-50/50' : 'border-slate-200 bg-parchment'
-  return (
-    <div className={`rounded-xl border-2 p-3 flex flex-col gap-1 font-sans ${border}`} data-person={id}>
-      {title && <span className="text-base font-bold text-walnut-light">{title}</span>}
-      <span className="name-text text-xl font-bold text-charcoal">{d.lineage}</span>
-      {d.branch && <span className="text-base text-charcoal">الفرع: {d.branch}</span>}
-      <span className="text-base text-charcoal">
-        {d.spouses.length ? `الزوج/الزوجة: ${d.spouses.join('، ')}` : 'لا زوج/زوجة'}
-      </span>
-      <span className="text-base text-walnut-light">الوالدان: {ar(d.parents)} · الأبناء: {ar(d.children)}</span>
-    </div>
-  )
-}
-
-function Suggestion({ s, idx, roots, onReview }: { s: DuplicatePair; idx: TreeIndex; roots: RootRow[]; onReview: () => void }) {
+function Suggestion({ s, a, b, basePath, onReview, onDismiss }: {
+  s: DuplicatePair; a: PersonDescription; b: PersonDescription; basePath: string; onReview: () => void; onDismiss: () => void
+}) {
   return (
     <li data-testid="merge-suggestion" data-keep={s.keepId} data-drop={s.dropId} className="bg-white rounded-2xl border-2 border-slate-200 p-4 flex flex-col gap-3">
-      <p className="font-sans text-lg font-semibold text-amber-900">{s.reason}</p>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <PersonCard id={s.keepId} idx={idx} roots={roots} />
-        <PersonCard id={s.dropId} idx={idx} roots={roots} />
+      <div className="flex flex-col sm:flex-row sm:items-start gap-2">
+        <span className={`self-start shrink-0 px-3 py-1 rounded-full border-2 font-sans text-base font-bold ${s.strength === 'strong' ? 'bg-green-100 border-green-300 text-green-900' : 'bg-amber-100 border-amber-300 text-amber-900'}`}>
+          {STRENGTH_LABEL[s.strength]}
+        </span>
+        <p className="flex-1 min-w-0 font-sans text-lg font-semibold text-charcoal leading-relaxed" data-testid="merge-reason">{s.reason}</p>
       </div>
-      <button onClick={onReview} className={`${btn} self-start bg-walnut border-walnut text-white`}>مراجعة الدمج</button>
+      <div className="grid gap-3 md:grid-cols-2">
+        <PersonDetails d={a} basePath={basePath} />
+        <PersonDetails d={b} basePath={basePath} />
+      </div>
+      <div className="flex flex-wrap gap-3">
+        <button onClick={onReview} className={`${btn} bg-walnut border-walnut text-white`}>مراجعة الدمج</button>
+        <button onClick={onDismiss} className={`${btn} border-slate-300 text-slate-700`}>ليسا نفس الشخص</button>
+      </div>
     </li>
   )
 }
 
 /** Search the tree (Arabic-aware) and choose one person. */
-function PersonPicker({ label, testId, value, onChange, idx, roots }: {
-  label: string; testId: string; value: string | null; onChange: (id: string | null) => void; idx: TreeIndex; roots: RootRow[]
+function PersonPicker({ label, testId, value, onChange, idx, describe, basePath }: {
+  label: string; testId: string; value: string | null; onChange: (id: string | null) => void
+  idx: TreeIndex; describe: (id: string) => PersonDescription | null; basePath: string
 }) {
   const [q, setQ] = useState('')
   const results = useMemo(() => {
@@ -321,17 +429,18 @@ function PersonPicker({ label, testId, value, onChange, idx, roots }: {
       .filter(x => matchesArabic(x.label, q))
       .slice(0, 8)
   }, [q, idx])
-  if (value && idx.byId.get(value)) {
+  const d = value ? describe(value) : null
+  if (d) {
     return (
-      <div className="flex flex-col gap-2" data-testid={testId}>
+      <div className="min-w-0 flex flex-col gap-2" data-testid={testId}>
         <span className="font-sans text-base font-semibold text-charcoal">{label}</span>
-        <PersonCard id={value} idx={idx} roots={roots} />
+        <PersonDetails d={d} basePath={basePath} />
         <button onClick={() => onChange(null)} className={`${btn} self-start border-slate-300 text-slate-700`}>تغيير</button>
       </div>
     )
   }
   return (
-    <div className="flex flex-col gap-2 bg-white rounded-2xl border-2 border-slate-200 p-3" data-testid={testId}>
+    <div className="min-w-0 flex flex-col gap-2 bg-white rounded-2xl border-2 border-slate-200 p-3" data-testid={testId}>
       <label className="flex flex-col gap-1">
         <span className="font-sans text-base font-semibold text-charcoal">{label}</span>
         <input

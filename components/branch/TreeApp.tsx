@@ -154,16 +154,27 @@ function TreeAppMain({
   const lineage = useMemo(() => buildLineage(people, parentChildRows), [people, parentChildRows])
 
   // ── Branch selection + URL sync ───────────────────────────────
+  // A ?focus= link (e.g. «عرض في الشجرة ↗» from the merge screen) opens the
+  // person's own branch, deep enough to draw them; a shortcut card's id
+  // stands for its person.
+  const initialFocus = useMemo(() => {
+    const p = initialFocusId ? initialPeople.find(x => x.id === initialFocusId) : undefined
+    return p?.is_shortcut && p.original_person_id ? initialPeople.find(x => x.id === p.original_person_id) ?? p : p
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the first render only
+  }, [])
   const [selectedRootId, setSelectedRootIdState] = useState<string | null>(() => {
+    if (initialFocus) return initialFocus.root_id
     if (initialRootId || !initialViewId) return initialRootId
     // A shared view link opens inside the top person's branch.
     const view = initialSavedViews.find(v => v.id === initialViewId)
     return initialPeople.find(p => p.id === view?.top_person_id)?.root_id ?? null
   })
-  const [maxDepth, setMaxDepth] = useState(DEFAULT_MAX_DEPTH)
-  const [pendingFocusId, setPendingFocusId] = useState<string | null>(initialFocusId)
+  const [maxDepth, setMaxDepth] = useState(() => initialFocus
+    ? Math.max(DEFAULT_MAX_DEPTH, computeDepthFromRoot(initialFocus.id, initialPeople, initialParentChild) + 1)
+    : DEFAULT_MAX_DEPTH)
+  const [pendingFocusId, setPendingFocusId] = useState<string | null>(initialFocus?.id ?? initialFocusId)
   // Family view focus stack; empty means the branch founder.
-  const [familyHistory, setFamilyHistory] = useState<string[]>(initialFocusId ? [initialFocusId] : [])
+  const [familyHistory, setFamilyHistory] = useState<string[]>(initialFocus ? [initialFocus.id] : initialFocusId ? [initialFocusId] : [])
 
   const setSelectedRootId = useCallback((rootId: string | null) => {
     setSelectedRootIdState(rootId)
@@ -359,7 +370,9 @@ function TreeAppMain({
       }
       return // otherwise not mounted yet — the effect re-runs when layoutedRoot updates
     }
-    el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' })
+    // Next frame: the tree canvas centres its founder when it mounts (twice in
+    // development), which must not undo this scroll.
+    requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }))
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
     const focusedId = pendingFocusId
     // Not cancelled by this effect's cleanup: clearing pendingFocusId just
