@@ -13,6 +13,7 @@ import { compactName, firstName } from '@/lib/import/names'
 import { normalizeArabic } from '@/lib/search/arabic'
 import type { PersonRow } from '@/lib/supabase/types'
 import { defaultKeep, isAncestor, parentsByRole } from './plan'
+import { lineageReason, sameSpouseReason, sharedReason, type Strength } from './reasons'
 
 export const MAX_SUGGESTIONS = 200
 
@@ -23,7 +24,10 @@ export interface DuplicatePair {
   keepId: string
   dropId: string
   rule: DuplicateRule
+  /** Where each entry sits, in family terms. */
   reason: string
+  /** «قوي»: name + father with a matching spouse or children, or a shared link; else «يحتاج مراجعة». */
+  strength: Strength
 }
 
 /** «بن» / «بنت» / «ابن» between the names don't matter: «نوال بنت عبدالرحيم» ≡ «نوال عبدالرحيم». */
@@ -31,7 +35,7 @@ const CONNECTORS = new Set(['بن', 'بنت', 'ابن'])
 const lineageKey = (name: string) =>
   compactName(name.trim().split(/\s+/).filter(w => !CONNECTORS.has(normalizeArabic(w))).join(' '))
 
-export function findDuplicates(tree: ExistingTree, idx: TreeIndex = indexTree(tree)): DuplicatePair[] {
+export function findDuplicates(tree: ExistingTree, idx: TreeIndex = indexTree(tree), roots: { id: string; name: string }[] = []): DuplicatePair[] {
   const people = tree.people.filter(p => !p.is_shortcut)
   const out: DuplicatePair[] = []
   const seen = new Set<string>()
@@ -50,36 +54,45 @@ export function findDuplicates(tree: ExistingTree, idx: TreeIndex = indexTree(tr
     && !isAncestor(a.id, b.id, idx) && !isAncestor(b.id, a.id, idx)
     && !differentParents(a, b)
 
-  const add = (a: PersonRow, b: PersonRow, rule: DuplicateRule, reason: string, keepFirst = false) => {
+  const add = (a: PersonRow, b: PersonRow, rule: DuplicateRule, reason: string, strength: Strength, keepFirst = false) => {
     const k = pairKey(a.id, b.id)
     if (seen.has(k) || !allowed(a, b)) return
     seen.add(k)
     const [keep, drop] = keepFirst ? [a, b] : defaultKeep(a, b, idx)
-    out.push({ keepId: keep.id, dropId: drop.id, rule, reason })
+    out.push({ keepId: keep.id, dropId: drop.id, rule, reason, strength })
   }
+  const female = (a: PersonRow, b: PersonRow) => (a.gender ?? b.gender) === 'female'
+  const branchName = (p: PersonRow) => roots.find(r => r.id === p.root_id)?.name ?? ''
+  const names = (list: PersonRow[]) => new Set(list.map(x => compactName(x.name)))
+  const overlaps = (x: Set<string>, y: Set<string>) => [...x].some(n => y.has(n))
 
   // a. «الاسم مع اسم الأب»: an in-law with no parents whose name is someone's
   //    name + their father's first name (+ their grandfather's).
-  const byLineage = new Map<string, { person: PersonRow; text: string }[]>()
+  const byLineage = new Map<string, { person: PersonRow; father: PersonRow }[]>()
   for (const p of people) {
     const { father } = parentsByRole(p.id, idx)
     if (!father) continue
-    const by = (p.gender === 'female' ? 'بنت' : 'بن')
     const withFather = `${p.name} ${firstName(father.name)}`
-    const keys: [string, string][] = [[lineageKey(withFather), `${p.name} ${by} ${firstName(father.name)}`]]
+    const keys = [lineageKey(withFather)]
     const grand = parentsByRole(father.id, idx).father
-    if (grand) {
-      keys.push([lineageKey(`${withFather} ${firstName(grand.name)}`), `${p.name} ${by} ${firstName(father.name)} بن ${firstName(grand.name)}`])
-    }
-    for (const [key, text] of keys) {
+    if (grand) keys.push(lineageKey(`${withFather} ${firstName(grand.name)}`))
+    for (const key of keys) {
       if (!byLineage.has(key)) byLineage.set(key, [])
-      byLineage.get(key)!.push({ person: p, text })
+      byLineage.get(key)!.push({ person: p, father })
     }
   }
   for (const inLaw of people) {
-    if (idx.parentsOf(inLaw.id).length > 0 || idx.partnersOf(inLaw.id).length === 0) continue
-    for (const { person, text } of byLineage.get(lineageKey(inLaw.name)) ?? []) {
-      add(person, inLaw, 'lineage', `الاسم مع اسم الأب: «${inLaw.name}» = ${text}`, true)
+    const inLawSpouses = idx.partnersOf(inLaw.id)
+    if (idx.parentsOf(inLaw.id).length > 0 || inLawSpouses.length === 0) continue
+    for (const { person, father } of byLineage.get(lineageKey(inLaw.name)) ?? []) {
+      const reason = lineageReason({
+        female: female(person, inLaw), father: firstName(father.name), branch: branchName(person),
+        spouses: inLawSpouses.map(s => s.name), inLawName: inLaw.name,
+      })
+      // Strong when the blood entry also has a spouse of that name, or children of the same names.
+      const strong = overlaps(names(idx.partnersOf(person.id)), names(inLawSpouses))
+        || overlaps(names(idx.childrenOf(person.id)), names(idx.childrenOf(inLaw.id)))
+      add(person, inLaw, 'lineage', reason, strong ? 'strong' : 'review', true)
     }
   }
 
@@ -100,19 +113,24 @@ export function findDuplicates(tree: ExistingTree, idx: TreeIndex = indexTree(tr
   }
   for (const [a, b] of sameNamePairs) {
     const partner = shared(idx.partnersOf(a.id), idx.partnersOf(b.id))
-    if (partner) { add(a, b, 'sharedLink', `الاسم نفسه، والزوج/الزوجة نفسه: ${partner.name}`); continue }
+    if (partner) { add(a, b, 'sharedLink', sharedReason('partner', female(a, b), partner.name), 'strong'); continue }
     const parent = shared(idx.parentsOf(a.id), idx.parentsOf(b.id))
-    if (parent) { add(a, b, 'sharedLink', `الاسم نفسه، والوالد نفسه: ${parent.name}`); continue }
+    if (parent) { add(a, b, 'sharedLink', sharedReason('parent', female(a, b), firstName(parent.name)), 'strong'); continue }
     const child = shared(idx.childrenOf(a.id), idx.childrenOf(b.id))
-    if (child) add(a, b, 'sharedLink', `الاسم نفسه، والابن نفسه: ${child.name}`)
+    if (child) add(a, b, 'sharedLink', sharedReason('child', female(a, b), child.name), 'strong')
   }
   for (const [a, b] of sameNamePairs) {
     const bSpouses = idx.partnersOf(b.id)
     const pair = idx.partnersOf(a.id).map(sa => [sa, bSpouses.find(sb => sb.id !== sa.id && compactName(sb.name) === compactName(sa.name))] as const)
       .find(([, sb]) => sb)
-    if (pair) add(a, b, 'sameSpouseName', `الاسم نفسه، ولكلٍّ منهما زوج/زوجة باسم «${pair[0].name}»`)
+    if (pair) {
+      const g = pair[0].gender ?? pair[1]!.gender
+      add(a, b, 'sameSpouseName', sameSpouseReason(g === 'male' || g === 'female' ? g : null, pair[0].name), 'review')
+    }
   }
 
   const rank: Record<DuplicateRule, number> = { lineage: 0, sharedLink: 1, sameSpouseName: 2 }
-  return out.sort((x, y) => rank[x.rule] - rank[y.rule]).slice(0, MAX_SUGGESTIONS)
+  return out
+    .sort((x, y) => (x.strength === y.strength ? 0 : x.strength === 'strong' ? -1 : 1) || rank[x.rule] - rank[y.rule])
+    .slice(0, MAX_SUGGESTIONS)
 }

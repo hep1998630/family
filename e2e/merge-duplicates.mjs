@@ -30,6 +30,13 @@ const kids = [row(uid(4), 'نادر', 'male', { mother_id: zainab2.id }), row(ui
 seed.people.push(samer, zainab2, ...kids)
 seed.parent_child.push(...kids.map((k, i) => ({ id: uid(10 + i), parent_id: samer.id, child_id: k.id, created_at: t })))
 seed.partnerships.push({ id: uid(20), person_a_id: samer.id, person_b_id: zainab2.id, created_at: t })
+// A great-great-grandchild, deeper than the tree first draws: «عرض في الشجرة»
+// (?focus=) must still find them, even from another branch's link.
+const yusuf = seed.parent_child.filter(r => r.parent_id === mohammed.id).map(r => seed.people.find(p => p.id === r.child_id)).find(p => p.name === 'يوسف')
+const greatGrandson = seed.parent_child.filter(r => r.parent_id === yusuf.id).map(r => seed.people.find(p => p.id === r.child_id))[0]
+const deep = { ...row(uid(40), 'حمزة', 'male'), root_id: ROOT }
+seed.people.push(deep)
+seed.parent_child.push({ id: uid(41), parent_id: greatGrandson.id, child_id: deep.id, created_at: t })
 seed.saved_views = [{ id: uid(30), name: 'عائلة سامر', top_person_id: samer.id, depth: null, partner_id: zainab2.id, sort_order: 0, created_by: null, created_at: t, updated_at: t }]
 
 const { check, finish } = checker()
@@ -45,12 +52,13 @@ async function session(role, body) {
   try {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } })
     ctx.setDefaultTimeout(60_000)
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
     await ctx.addCookies([authCookie()])
     await ctx.addInitScript(() => localStorage.setItem('family-tree:view', 'tree'))
     const page = await ctx.newPage()
     await page.goto(`${app}/edit?root=${ROOT}`)
     await page.locator(`#person-${mohammed.id}`).waitFor()
-    await body(page, state, app)
+    await body(page, state, app, ctx)
     await ctx.close()
   } finally {
     await browser.close()
@@ -67,7 +75,56 @@ await session('editor', async page => {
 })
 
 console.log('── owner')
-await session('owner', async (page, state, app) => {
+// E2E_SHOTS=<dir> saves screenshots at desktop and phone width (for the PR).
+const shot = async (page, name) => {
+  if (!process.env.E2E_SHOTS) return
+  await page.screenshot({ path: `${process.env.E2E_SHOTS}/${name}-desktop.png` })
+  const size = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: `${process.env.E2E_SHOTS}/${name}-phone.png` })
+  await page.setViewportSize(size)
+  await page.waitForTimeout(300)
+}
+/** No sideways scrolling inside the merge screen at phone width (RTL, large text). */
+const fitsPhone = async page => {
+  const size = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(300)
+  const ok = await page.evaluate(() => {
+    const d = document.querySelector('[data-testid="merge-dialog"]')
+    const scroller = d.querySelector('.overflow-y-auto')
+    return d.getAttribute('dir') === 'rtl' && scroller.scrollWidth <= scroller.clientWidth + 1
+      && [...d.querySelectorAll('[data-testid="person-details"]')].every(c => c.getBoundingClientRect().width <= 390)
+  })
+  await page.setViewportSize(size)
+  await page.waitForTimeout(300)
+  return ok
+}
+/**
+ * Whether #person-<id> is fully on screen, highlighted, and centred — or as
+ * centred as the canvas allows (a corner node can't be scrolled any further).
+ */
+const centred = async (page, id) => {
+  const el = page.locator(`#person-${id}`)
+  await el.waitFor({ state: 'visible' })
+  const highlighted = await page.waitForSelector(`#person-${id}.person-node--highlighted`, { timeout: 5000 }).then(() => true, () => false)
+  await page.waitForTimeout(1200) // smooth scroll
+  const box = await el.boundingBox()
+  const s = await page.evaluate(() => {
+    const x = document.querySelector('.branch-scroll'), r = x.getBoundingClientRect()
+    return { left: x.scrollLeft, top: x.scrollTop, maxLeft: x.scrollWidth - x.clientWidth, maxTop: x.scrollHeight - x.clientHeight,
+      x: r.x, y: r.y, w: x.clientWidth, h: x.clientHeight }
+  })
+  if (!box || !highlighted) return false
+  const inside = box.x >= s.x && box.y >= s.y && box.x + box.width <= s.x + s.w && box.y + box.height <= s.y + s.h
+  const near = (c, mid, span, pos, max) => Math.abs(c - mid) < span / 4 || pos <= 0 || pos >= max - 1
+  return inside
+    && near(box.x + box.width / 2, s.x + s.w / 2, s.w, s.left, s.maxLeft)
+    && near(box.y + box.height / 2, s.y + s.h / 2, s.h, s.top, s.maxTop)
+}
+
+await session('owner', async (page, state, app, ctx) => {
   const start = (await state()).db
   await openMenu(page)
   await page.getByRole('button', { name: 'دمج أشخاص مكررين' }).click()
@@ -78,7 +135,49 @@ await session('owner', async (page, state, app) => {
   const suggestion = page.locator(`[data-testid="merge-suggestion"][data-drop="${zainab2.id}"]`)
   await suggestion.waitFor()
   check(await suggestion.getAttribute('data-keep') === zainab.id, 'suggested: keep محمد\'s daughter زينب, merge «زينب محمد» into her')
-  check((await suggestion.textContent()).includes('الاسم مع اسم الأب: «زينب محمد» = زينب بنت محمد'), 'with its reason')
+  const reason = await suggestion.getByTestId('merge-reason').textContent()
+  check(reason === 'تظهر مرتين: مرة ابنةً لمحمد (في فرع عائلة المصطفى)، ومرة زوجةً لسامر باسم «زينب محمد» بلا والدين.', `the reason in family terms: «${reason}»`)
+  const cards = suggestion.getByTestId('person-details')
+  const keepCard = await cards.nth(0).innerText(), dropCard = await cards.nth(1).innerText()
+  check(keepCard.includes('الأب: محمد بن مصطفى — الأم: سارة') && keepCard.includes('الإخوة: يوسف، عمر، آمنة'),
+    'her card: father, mother and siblings by name')
+  check(dropCard.includes('الزوج: سامر (من خارج العائلة)') && dropCard.includes('الأبناء: نادر، لمى') && dropCard.includes('لا أب مسجّل'),
+    'the other card: husband, children, «لا أب مسجّل»')
+  check(dropCard.includes('الفرع: عائلة الخطيب') && keepCard.includes('الفرع: عائلة المصطفى'), 'both branches named')
+  await shot(page, 'merge-suggestions')
+  check(await fitsPhone(page), 'RTL, cards stacked, no sideways scrolling at 390px')
+
+  // ── «عرض في الشجرة ↗» in a new tab, centred on her ──
+  const [tab] = await Promise.all([ctx.waitForEvent('page'), cards.nth(0).getByRole('link', { name: 'عرض في الشجرة ↗' }).click()])
+  await tab.waitForLoadState()
+  check(new URL(tab.url()).searchParams.get('focus') === zainab.id, `new tab: ${new URL(tab.url()).search}`)
+  check(await centred(tab, zainab.id), 'her card is visible, highlighted and centred there')
+  check(await dialog.isVisible(), 'the merge screen stays open in the first tab')
+  await tab.goto(`${app}/edit?root=${KHATIB}&focus=${deep.id}`)
+  check(await centred(tab, deep.id), 'a focus link to a great-great-grandchild (from another branch\'s root) still shows them highlighted and as centred as the canvas allows')
+  await tab.close()
+
+  // ── Search, dismiss, copy ──
+  const search = page.getByTestId('merge-search')
+  await search.fill('نادر')
+  check(await page.locator('[data-testid="merge-suggestion"]').count() === 1 && await suggestion.isVisible()
+    && (await page.getByTestId('merge-count').textContent()) === 'اقتراح واحد', 'search by a child\'s name finds the pair («اقتراح واحد»)')
+  await search.fill('اسم غير موجود')
+  check(await page.locator('[data-testid="merge-suggestion"]').count() === 0, 'a name in neither card: nothing')
+  await search.fill('')
+  const total = await page.locator('[data-testid="merge-suggestion"]').count()
+  await suggestion.getByRole('button', { name: 'ليسا نفس الشخص' }).click()
+  check(await suggestion.count() === 0 && await page.locator('[data-testid="merge-suggestion"]').count() === total - 1, '«ليسا نفس الشخص» hides it')
+  await page.getByRole('button', { name: /^نسخ للمراجعة$/ }).click()
+  await page.getByText('تم النسخ').waitFor()
+  let copied = await page.evaluate(() => navigator.clipboard.readText())
+  check(!copied.includes('زينب محمد'), 'a dismissed pair is not copied')
+  await page.getByRole('button', { name: /^إظهار المخفية/ }).click()
+  check(await suggestion.isVisible(), '«إظهار المخفية» brings it back')
+  await page.getByRole('button', { name: /^نسخ للمراجعة$/ }).click()
+  copied = await page.evaluate(() => navigator.clipboard.readText())
+  check(copied.includes('زينب محمد') && copied.includes('زينب بنت محمد بن مصطفى') && copied.includes('الأبناء: نادر، لمى'),
+    'copied text has both entries with their details')
   check((await suggestion.textContent()).includes('زينب بنت محمد بن مصطفى'), 'and her lineage')
 
   const reviewAndMerge = async () => {
@@ -87,7 +186,11 @@ await session('owner', async (page, state, app) => {
   }
   await reviewAndMerge()
   const preview = page.getByTestId('merge-preview')
-  check((await preview.textContent()).includes('سيبقى:') && (await preview.textContent()).includes('سيُحذف:'), 'preview: «سيبقى» / «سيُحذف»')
+  check((await preview.textContent()).includes('سيبقى') && (await preview.textContent()).includes('سيُحذف')
+    && await preview.getByTestId('person-details').count() === 2, 'preview: both detail cards, «سيبقى» / «سيُحذف»')
+  check(await preview.getByRole('button', { name: /^⇄ اعكس/ }).isVisible(), 'with «اعكس»')
+  await shot(page, 'merge-preview')
+  check(await fitsPhone(page), 'the preview fits a phone too')
   const moves = await page.getByTestId('merge-moves').textContent()
   check(moves.includes('سينتقل ابنان وزواج واحد إلى زينب.'), `«${moves.split('.')[0]}.»`)
   check(moves.includes('تاريخ الميلاد'), 'her empty birth date is filled from the other entry')

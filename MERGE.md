@@ -19,20 +19,44 @@ owner sees any of this; editors never do.
 - A person's profile (edit page) → **«دمج مع شخص آخر»** opens the same
   screen with that person already chosen.
 
-Each entry is shown with their lineage («نوال بنت عبدالرحيم بن سعيد»), their
-branch, their husband/wife and how many parents and children they have.
+Every candidate is shown as a card, so you can tell who they are at a
+glance (two cards side by side; one under the other on a phone):
+
+- photo, name, nickname, ♂/♀, birth date;
+- the lineage, up to four generations, the founder in full
+  («محمد بن عبدالرحمن بن سليمان بن مصطفى فضل الله»); a shortcut card stands for
+  its person;
+- the branch;
+- «الأب: … — الأم: …», each with their own father («لا أب مسجّل» when unknown);
+- every husband/wife, with their father, or «(من خارج العائلة)»;
+- the children by name, grouped by their other parent when there are several
+  («من ابتهال: أحمد، سارة …»), and the siblings; after 8 names «و ٤ آخرون»;
+- **«عرض في الشجرة ↗»** — opens the tree on that person in a new tab
+  (`/edit?root=…&focus=…`), so this screen stays open.
 
 ## Suggestions
 
-Strongest first, at most 200:
+At most 200. Each one says where the two entries sit, in family terms, and
+is tagged **«قوي»** or **«يحتاج مراجعة»** (strong ones first):
 
 1. **«الاسم مع اسم الأب»** — a wife/husband from outside (no parents in the
    tree) whose name is someone's name plus their father's first name,
    optionally plus their grandfather's: «نوال عبدالرحيم» = «نوال» daughter of
    «عبد الرحيم»; «فاطمة منصور سعيد» = «فاطمة» daughter of «منصور» son of «سعيد».
-2. **The same name, and something shared**: the same husband/wife, the same
-   parent, or the same child.
-3. **The same name, and each married to someone with the same name.**
+   — «تظهر مرتين: مرة ابنةً لعبدالرحيم (في فرع …)، ومرة زوجةً لمحمد باسم «نوال
+   عبدالرحيم» بلا والدين.» «قوي» when the two also have a husband/wife or
+   children of the same names, otherwise «يحتاج مراجعة».
+2. **The same name, and something shared** («قوي»): «الاثنان متزوجان من …»,
+   «الاثنان أبناء لـ…», «الاثنان والدان لـ…».
+3. **The same name, each married to someone with the same name** («يحتاج
+   مراجعة»): «زوجة كلٍّ منهما اسمها … (شخصان مختلفان في الشجرة)».
+
+The list has a **name search** (any name on either card), a **branch filter**
+and the count («١٢ اقتراحاً»). **«ليسا نفس الشخص»** hides a suggestion (in this
+browser only); **«إظهار المخفية»** brings them all back. **«نسخ للمراجعة»**
+copies the remaining suggestions with both cards as plain Arabic text, to
+send to someone who knows the family; **«تنزيل ملف نصي»** saves the same text
+as a `.txt` file.
 
 Names are compared like everywhere else on the site: hamza forms, ة/ه, ى/ي,
 diacritics, «بن/بنت» and the space in compound names don't matter
@@ -44,8 +68,8 @@ two people with different fathers (or different mothers).
 
 ## The preview
 
-- **«سيبقى: …» / «سيُحذف: …»** — by default the one with parents stays (the
-  family member, in their own branch). **«تبديل»** swaps them.
+- **«سيبقى» / «سيُحذف»** — both cards; by default the one with parents stays
+  (the family member, in their own branch). **«اعكس»** swaps them.
 - **The name** — the kept one's, the other one's, or one you type.
 - **What moves**, in plain words, e.g. «سينتقل ٥ أبناء وزواج واحد إلى نوال».
 - **Conflicts in red** — the merge is not allowed while there are any:
