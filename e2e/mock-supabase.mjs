@@ -38,6 +38,7 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
   // storage: "bucket/path" → { body, type }
   const files = new Map(Object.entries(seed.files ?? {}))
   const failures = [] // { table, method, mode: 'before'|'after' }
+  let readDelayMs = 0
   const log = []      // every write, for assertions
 
   const now = () => new Date().toISOString()
@@ -101,6 +102,9 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
     if (url.pathname === '/__mock/state') return send(res, 200, { db, log, files: [...files.keys()] })
     if (url.pathname === '/__mock/fail') { failures.push(JSON.parse(raw.toString())); return send(res, 200, { ok: true }) }
     // POST [table, method] starts refusing that write (like RLS); DELETE stops all.
+    // POST { ms } delays every table read from now on (a slow refresh, like
+    // the real site's after a write); { ms: 0 } stops.
+    if (url.pathname === '/__mock/delay') { readDelayMs = JSON.parse(raw.toString() || '{}').ms ?? 0; return send(res, 200, { ok: true }) }
     if (url.pathname === '/__mock/refuse') {
       if (req.method === 'DELETE') refuse.length = 0
       else refuse.push(JSON.parse(raw.toString()))
@@ -252,13 +256,19 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
     // ── RPC: merge_people / undo_merge (010) — mirrors the SQL: owner only,
     //    the blocking conflicts re-checked, duplicates removed instead of
     //    moved, an exact snapshot for undo, undo refused after later edits. ──
-    if (url.pathname === '/rest/v1/rpc/merge_people' || url.pathname === '/rest/v1/rpc/undo_merge') {
-      const name = url.pathname.split('/').pop()
+    // ── RPC: merge_people / undo_merge (010) and their _many versions (011) —
+    //    mirrors the SQL: owner only, the blocking conflicts re-checked,
+    //    duplicates removed instead of moved, an exact snapshot for undo, undo
+    //    refused after later edits; _many does each pair in order and rolls
+    //    everything back on any refusal. ──
+    const mergeRpc = url.pathname.match(/^\/rest\/v1\/rpc\/(merge_people|undo_merge|merge_people_many|undo_merge_many)$/)
+    if (mergeRpc) {
+      const name = mergeRpc[1]
       log.push({ table: 'rpc', method: name, body: raw.toString() })
       const signedIn = (req.headers.authorization ?? '') === `Bearer ${TOKEN}`
       const me = signedIn ? db.admins.find(a => a.id === USER.id) : null
       if (me?.role !== 'owner') {
-        return send(res, 400, { message: name === 'merge_people' ? 'فقط مالك الموقع يمكنه دمج الأشخاص' : 'فقط مالك الموقع يمكنه التراجع عن الدمج', code: '42501' })
+        return send(res, 400, { message: name.startsWith('merge') ? 'فقط مالك الموقع يمكنه دمج الأشخاص' : 'فقط مالك الموقع يمكنه التراجع عن الدمج', code: '42501' })
       }
       const body = JSON.parse(raw.toString() || '{}')
       const real = id => { const p = db.people.find(x => x.id === id); return p?.original_person_id ?? p?.id ?? id }
@@ -267,11 +277,13 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
         ...db.people.filter(x => real(x.id) === id && x.mother_id).map(x => real(x.mother_id)),
       ]
       const person = id => db.people.find(x => x.id === id)
-      if (name === 'merge_people') {
-        const { keep: kId, drop: dId } = body.p ?? {}
-        const newName = (body.p?.name ?? '').trim() || null
+      const fail = b => ({ error: b })
+      const ok = b => ({ data: b })
+      const mergeOne = p => {
+        const { keep: kId, drop: dId } = p ?? {}
+        const newName = (p?.name ?? '').trim() || null
         const K = person(kId), D = person(dId)
-        if (!K || !D || kId === dId) return send(res, 400, { message: 'أحد الشخصين لم يعد موجوداً — حدّث الصفحة.', code: 'P0002' })
+        if (!K || !D || kId === dId) return fail({ message: 'أحد الشخصين لم يعد موجوداً — حدّث الصفحة.', code: 'P0002' })
         const problems = []
         if (K.is_shortcut || D.is_shortcut) problems.push('لا يمكن دمج بطاقة اختصار — اختر الشخص الأصلي.')
         if (K.gender && D.gender && K.gender !== D.gender) problems.push('الجنس مختلف: أحدهما ذكر والآخر أنثى.')
@@ -286,7 +298,22 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
         const rk = roles(K), rd = roles(D)
         if (rk.father && rd.father && rk.father !== rd.father) problems.push(`الأب مختلف: ${person(rk.father).name} / ${person(rd.father).name}`)
         if (rk.mother && rd.mother && rk.mother !== rd.mother) problems.push(`الأم مختلفة: ${person(rk.mother).name} / ${person(rd.mother).name}`)
-        if (problems.length) return send(res, 400, { message: `لا يمكن الدمج: ${problems.join(' ؛ ')}`, code: '23514' })
+        const g = K.gender && D.gender && K.gender !== D.gender ? null : K.gender ?? D.gender
+        const kidsOfD = [...new Set([...db.parent_child.filter(r => r.parent_id === dId).map(r => r.child_id), ...db.people.filter(x => x.mother_id === dId).map(x => x.id)])]
+        for (const cid of kidsOfD) {
+          const c = person(cid)
+          if (!c) continue
+          const others = db.parent_child.filter(r => r.child_id === cid && r.parent_id !== dId && r.parent_id !== kId).map(r => person(r.parent_id)).filter(Boolean)
+          if (g === 'male') {
+            const f = others.find(o => o.gender === 'male')
+            if (f) problems.push(`«${c.name}» سيصبح له أبوان: ${f.name} و${K.name}.`)
+            if (c.mother_id === dId) problems.push(`«${D.name}» مسجّل أمّاً لـ«${c.name}»، والشخص الباقي ذكر.`)
+          } else if (g === 'female') {
+            const m = (c.mother_id && c.mother_id !== dId && c.mother_id !== kId && person(c.mother_id)) || others.find(o => o.gender === 'female')
+            if (m) problems.push(`«${c.name}» ستصبح له أمّان: ${m.name} و${K.name}.`)
+          }
+        }
+        if (problems.length) return fail({ message: `لا يمكن الدمج: ${problems.join(' ؛ ')}`, code: '23514' })
 
         const snap = { keep: kId, drop: structuredClone(D), keep_before: structuredClone(K), parent_child_moved: [], parent_child_deleted: [], partnerships_moved: [], partnerships_deleted: [], mothers: [], shortcuts: [], saved_views: [] }
         for (const r of [...db.parent_child]) {
@@ -328,14 +355,13 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
         K.updated_at = now()
         snap.keep_after = structuredClone(K)
         db.people = db.people.filter(x => x.id !== dId)
-        return send(res, 200, {
+        return ok({
           moved: { parent_child: snap.parent_child_moved.length, partnerships: snap.partnerships_moved.length, mothers: snap.mothers.length, shortcuts: snap.shortcuts.length, saved_views: snap.saved_views.length },
           removed_duplicates: snap.parent_child_deleted.length + snap.partnerships_deleted.length,
           snapshot: snap,
         })
       }
-      // undo_merge
-      const s = body.s ?? {}
+      const undoOne = s => {
       const kId = s.keep, dId = s.drop?.id
       const K = person(kId)
       const swap = v => (v === dId ? kId : v)
@@ -347,7 +373,7 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
         || s.mothers.some(id => person(id)?.mother_id !== kId)
         || s.shortcuts.some(id => person(id)?.original_person_id !== kId)
         || s.saved_views.some(m => !db.saved_views.some(v => v.id === m.id && v.top_person_id === swap(m.top_person_id) && (v.partner_id ?? null) === swap(m.partner_id ?? null)))
-      if (changed) return send(res, 400, { message: 'لا يمكن التراجع: تغيّرت بيانات هذا الشخص أو روابطه بعد الدمج. عدّلها يدوياً.', code: '40001' })
+      if (changed) return fail({ message: 'لا يمكن التراجع: تغيّرت بيانات هذا الشخص أو روابطه بعد الدمج. عدّلها يدوياً.', code: '40001' })
       db.people.push(structuredClone(s.drop))
       db.parent_child.push(...structuredClone(s.parent_child_deleted))
       for (const m of s.parent_child_moved) Object.assign(db.parent_child.find(r => r.id === m.id), { parent_id: m.parent_id, child_id: m.child_id })
@@ -357,7 +383,35 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
       for (const id of s.shortcuts) person(id).original_person_id = dId
       for (const m of s.saved_views) Object.assign(db.saved_views.find(v => v.id === m.id), { top_person_id: m.top_person_id, partner_id: m.partner_id })
       for (const f of ['name', 'nickname', 'birth_date', 'bio', 'photo_url', 'gender', 'mother_id']) K[f] = s.keep_before[f]
-      return send(res, 200, { restored: dId })
+        return ok({ restored: dId })
+      }
+      const tables = ['people', 'parent_child', 'partnerships', 'saved_views']
+      const saved = structuredClone(Object.fromEntries(tables.map(t => [t, db[t]])))
+      const rollback = () => Object.assign(db, saved)
+      if (name === 'merge_people') { const r = mergeOne(body.p); return r.error ? send(res, 400, r.error) : send(res, 200, r.data) }
+      if (name === 'undo_merge') { const r = undoOne(body.s ?? {}); return r.error ? send(res, 400, r.error) : send(res, 200, r.data) }
+      if (name === 'merge_people_many') {
+        const pairs = body.p?.pairs ?? []
+        const snapshots = []
+        for (const [i, pair] of pairs.entries()) {
+          const k = person(pair.keep)?.name ?? '؟', d = person(pair.drop)?.name ?? '؟'
+          const r = mergeOne(pair)
+          if (r.error) {
+            rollback()
+            return send(res, 400, { ...r.error, message: `لم يتم أي دمج. تعذّر دمج «${d}» مع «${k}» (${i + 1} من ${pairs.length}): ${r.error.message}` })
+          }
+          snapshots.push(r.data.snapshot)
+        }
+        return send(res, 200, { snapshots })
+      }
+      // undo_merge_many: last merge first, all or nothing
+      const restored = []
+      for (const snap of [...(body.s?.snapshots ?? [])].reverse()) {
+        const r = undoOne(snap)
+        if (r.error) { rollback(); return send(res, 400, { ...r.error, message: `لم يتم التراجع عن أي شيء: ${r.error.message}` }) }
+        restored.push(r.data.restored)
+      }
+      return send(res, 200, { restored })
     }
 
     const rpc = url.pathname.match(/^\/rest\/v1\/rpc\/(is_owner|is_admin)$/)
@@ -371,6 +425,7 @@ export function startMockSupabase({ port = 54321, seed = {}, missingTables = [],
     const m = url.pathname.match(/^\/rest\/v1\/([a-z_]+)$/)
     if (!m) return send(res, 404, { message: `no route ${url.pathname}` })
     const table = m[1]
+    if (req.method === 'GET' && readDelayMs) await new Promise(r => setTimeout(r, readDelayMs))
     if (!db[table] || missingTables.includes(table)) {
       return send(res, 404, { message: `Could not find the table 'public.${table}' in the schema cache`, code: 'PGRST205' })
     }

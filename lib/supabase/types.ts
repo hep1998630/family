@@ -274,6 +274,9 @@ export type Database = {
       // From 010_merge_people.sql — the owner merges two entries of one person, and undoes it.
       merge_people: { Args: { p: Json }; Returns: Json }
       undo_merge: { Args: { s: Json }; Returns: Json }
+      // From 011_merge_cascade.sql — several pairs (a cascading merge) in one transaction, and its undo.
+      merge_people_many: { Args: { p: Json }; Returns: Json }
+      undo_merge_many: { Args: { s: Json }; Returns: Json }
     }
     Enums: { [_ in never]: never }
     CompositeTypes: { [_ in never]: never }

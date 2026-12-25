@@ -37,6 +37,28 @@ const greatGrandson = seed.parent_child.filter(r => r.parent_id === yusuf.id).ma
 const deep = { ...row(uid(40), 'حمزة', 'male'), root_id: ROOT }
 seed.people.push(deep)
 seed.parent_child.push({ id: uid(41), parent_id: greatGrandson.id, child_id: deep.id, created_at: t })
+// A cascade: أحمد's daughter «آمنة» married «جابر»; she was entered again as
+// «آمنة أحمد», also his wife. Both copies have «بلال» and «هبة»; only the
+// second has «رنا».
+const ahmad = byName('أحمد')
+const amna = seed.parent_child.filter(r => r.parent_id === ahmad.id).map(r => seed.people.find(p => p.id === r.child_id)).find(p => p.name === 'آمنة')
+const jaber = row(uid(50), 'جابر', 'male')
+const amna2 = row(uid(51), 'آمنة أحمد', 'female')
+const kidsA = [row(uid(52), 'بلال', 'male', { mother_id: amna.id }), row(uid(53), 'هبة', 'female', { mother_id: amna.id })]
+const kidsB = [row(uid(54), 'بلال', 'male', { mother_id: amna2.id }), row(uid(55), 'هبة', 'female', { mother_id: amna2.id }), row(uid(56), 'رنا', 'female', { mother_id: amna2.id })]
+seed.people.push(jaber, amna2, ...kidsA, ...kidsB)
+seed.parent_child.push(...[...kidsA, ...kidsB].map((k, i) => ({ id: uid(60 + i), parent_id: jaber.id, child_id: k.id, created_at: t })))
+seed.partnerships.push({ id: uid(70), person_a_id: amna.id, person_b_id: jaber.id, created_at: t }, { id: uid(71), person_a_id: jaber.id, person_b_id: amna2.id, created_at: t })
+// One in-law who fits two people: «عمر علي» (husband of نسرين, no parents) —
+// علي's son عمر in عائلة المصطفى, or another علي's son عمر in عائلة النجار.
+const NAJJAR = uid(80)
+seed.roots.push({ id: NAJJAR, name: 'عائلة النجار', canvas_x: 0, canvas_y: 0, created_at: t, updated_at: t })
+const ali2 = { ...row(uid(81), 'علي', 'male'), root_id: NAJJAR }
+const omar2 = { ...row(uid(82), 'عمر', 'male'), root_id: NAJJAR }
+const omarInLaw = row(uid(83), 'عمر علي', 'male'), nisreen = row(uid(84), 'نسرين', 'female')
+seed.people.push(ali2, omar2, omarInLaw, nisreen)
+seed.parent_child.push({ id: uid(85), parent_id: ali2.id, child_id: omar2.id, created_at: t })
+seed.partnerships.push({ id: uid(86), person_a_id: omarInLaw.id, person_b_id: nisreen.id, created_at: t })
 seed.saved_views = [{ id: uid(30), name: 'عائلة سامر', top_person_id: samer.id, depth: null, partner_id: zainab2.id, sort_order: 0, created_by: null, created_at: t, updated_at: t }]
 
 const { check, finish } = checker()
@@ -58,7 +80,7 @@ async function session(role, body) {
     const page = await ctx.newPage()
     await page.goto(`${app}/edit?root=${ROOT}`)
     await page.locator(`#person-${mohammed.id}`).waitFor()
-    await body(page, state, app, ctx)
+    await body(page, state, app, ctx, mockUrl)
     await ctx.close()
   } finally {
     await browser.close()
@@ -124,7 +146,7 @@ const centred = async (page, id) => {
     && near(box.y + box.height / 2, s.y + s.h / 2, s.h, s.top, s.maxTop)
 }
 
-await session('owner', async (page, state, app, ctx) => {
+await session('owner', async (page, state, app, ctx, mockUrl) => {
   const start = (await state()).db
   await openMenu(page)
   await page.getByRole('button', { name: 'دمج أشخاص مكررين' }).click()
@@ -220,6 +242,70 @@ await session('owner', async (page, state, app, ctx) => {
   await page.getByText('تم الدمج').waitFor()
   await page.waitForFunction(id => !document.querySelector(`[data-testid="merge-suggestion"][data-drop="${id}"]`), zainab2.id)
   check(true, 'merged again; the pair is gone from the suggestions')
+
+  // ── One in-law, two candidates: ONE suggestion ──
+  const group = page.locator(`[data-testid="merge-suggestion"][data-drop="${omarInLaw.id}"]`)
+  check(await group.count() === 1 && await group.getAttribute('data-candidates') === '2', '«عمر علي» (two possible people) is one suggestion')
+  check((await group.textContent()).includes('قد يكون أحد هؤلاء:') && await group.getByTestId('merge-candidate').count() === 2
+    && await group.getByRole('button', { name: 'مراجعة الدمج' }).count() === 2, '«قد يكون أحد هؤلاء:», each with its card and «مراجعة الدمج»')
+
+  // ── A cascade: آمنة's copies and their same children ──
+  const amnaPair = page.locator(`[data-testid="merge-suggestion"][data-drop="${amna2.id}"]`)
+  await amnaPair.getByRole('button', { name: 'مراجعة الدمج' }).click()
+  const cascadeBox = page.getByTestId('merge-cascade')
+  await cascadeBox.waitFor()
+  const subs = cascadeBox.getByTestId('merge-cascade-item')
+  check(await subs.count() === 2 && await subs.evaluateAll(els => els.every(e => e.dataset.status === 'merge' && e.querySelector('input').checked)),
+    '«سيُدمج معه أيضاً»: بلال and هبة, ticked')
+  check((await cascadeBox.textContent()).includes('(الأبناء)'), 'labelled «(الأبناء)»')
+  check((await page.getByTestId('merge-moves').textContent()).includes('سيُدمج ابنان متطابقان، وينتقل ابن واحد إلى آمنة.'), 'what really happens: «سيُدمج ابنان متطابقان، وينتقل ابن واحد…»')
+  // Untick هبة: she stays two people.
+  await cascadeBox.locator(`[data-drop="${kidsB[1].id}"] input`).uncheck()
+  check((await page.getByTestId('merge-moves').textContent()).includes('سيُدمج ابن واحد متطابق، وينتقل ابنان إلى آمنة.'), 'unticking هبة updates the text')
+  await cascadeBox.scrollIntoViewIfNeeded()
+  await shot(page, 'merge-cascade')
+  check(await fitsPhone(page), 'the cascade list fits a phone')
+  const beforeCascade = (await state()).db
+  // The refreshed list arrives slowly (like on the real site): nothing stale may be clickable meanwhile.
+  await fetch(`${mockUrl}/__mock/delay`, { method: 'POST', body: JSON.stringify({ ms: 5000 }) })
+  await page.getByRole('button', { name: 'دمج', exact: true }).click()
+  await page.getByText('تم الدمج').waitFor()
+  await page.getByTestId('merge-refreshing').waitFor()
+  check((await page.getByTestId('merge-refreshing').textContent()).includes('جارٍ تحديث القائمة'), '«جارٍ تحديث القائمة…» while the fresh data is on its way')
+  const staleIds = [amna2.id, kidsB[0].id]
+  check(await page.evaluate(ids => ![...document.querySelectorAll('[data-testid="merge-suggestion"], [data-testid="merge-candidate"]')]
+    .some(el => ids.includes(el.dataset.drop) || ids.includes(el.dataset.keep)), staleIds), 'no suggestion names a removed person')
+  check(await page.getByRole('button', { name: 'مراجعة الدمج' }).evaluateAll(bs => bs.length > 0 && bs.every(b => b.disabled)), 'and the review buttons wait')
+  db = (await state()).db
+  const kidsOf = id => db.people.filter(p => p.mother_id === id || db.parent_child.some(r => r.parent_id === id && r.child_id === p.id)).map(p => p.name).sort()
+  check(!db.people.some(p => p.id === amna2.id || p.id === kidsB[0].id), '«آمنة أحمد» and the second «بلال» merged away')
+  check(JSON.stringify(kidsOf(amna.id)) === JSON.stringify(['بلال', 'رنا', 'هبة', 'هبة']), `under آمنة: ${kidsOf(amna.id).join('، ')} (one بلال; هبة unticked, so twice)`)
+  check(JSON.stringify(kidsOf(jaber.id)) === JSON.stringify(['بلال', 'رنا', 'هبة', 'هبة']) && db.partnerships.filter(r => [r.person_a_id, r.person_b_id].includes(jaber.id)).length === 1,
+    'جابر: one wife, no duplicated بلال')
+  await fetch(`${mockUrl}/__mock/delay`, { method: 'POST', body: JSON.stringify({ ms: 0 }) })
+  await page.getByTestId('merge-refreshing').waitFor({ state: 'detached', timeout: 30_000 })
+  check(await page.getByRole('button', { name: 'مراجعة الدمج' }).first().isEnabled(), 'fresh data in: the buttons work again')
+
+  // Undo all of it — also under a slow refresh.
+  await fetch(`${mockUrl}/__mock/delay`, { method: 'POST', body: JSON.stringify({ ms: 5000 }) })
+  await page.getByRole('button', { name: 'تراجع عن الدمج' }).click()
+  await page.getByText('تم التراجع عن الدمج.').waitFor()
+  check(await page.getByTestId('merge-refreshing').isVisible()
+    && await page.getByRole('button', { name: 'مراجعة الدمج' }).evaluateAll(bs => bs.every(b => b.disabled)), 'after undo too, the list waits for fresh data')
+  db = (await state()).db
+  check(strip(db) === strip(beforeCascade), 'undo restores the whole cascade exactly')
+  await fetch(`${mockUrl}/__mock/delay`, { method: 'POST', body: JSON.stringify({ ms: 0 }) })
+  await page.getByTestId('merge-refreshing').waitFor({ state: 'detached', timeout: 30_000 })
+  await page.locator(`[data-testid="merge-suggestion"][data-drop="${amna2.id}"]`).waitFor()
+
+  // Merge it again with everything ticked: no same-named siblings remain.
+  await page.locator(`[data-testid="merge-suggestion"][data-drop="${amna2.id}"]`).getByRole('button', { name: 'مراجعة الدمج' }).click()
+  await page.getByTestId('merge-cascade').waitFor()
+  await page.getByRole('button', { name: 'دمج', exact: true }).click()
+  await page.getByText('تم الدمج').waitFor()
+  db = (await state()).db
+  check(JSON.stringify(kidsOf(amna.id)) === JSON.stringify(['بلال', 'رنا', 'هبة']), `all ticked: ${kidsOf(amna.id).join('، ')} — each once`)
+  await page.getByTestId('merge-refreshing').waitFor({ state: 'detached', timeout: 30_000 })
 
   // ── A conflicting pair, picked by hand ──
   await page.getByRole('tab', { name: 'اختيار يدوي' }).click()

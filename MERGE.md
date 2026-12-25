@@ -9,7 +9,9 @@ duplicates. The site owner can merge the two into one person. Only the
 owner sees any of this; editors never do.
 
 > Before the first merge, run `supabase/migrations/010_merge_people.sql`
-> in **both** Supabase projects (see [DEPLOYMENT.md](./DEPLOYMENT.md)).
+> and `011_merge_cascade.sql` in **both** Supabase projects (see
+> [DEPLOYMENT.md](./DEPLOYMENT.md)). The screen uses 011's
+> `merge_people_many`, so without it nothing can be merged.
 
 ## Where
 
@@ -58,6 +60,11 @@ copies the remaining suggestions with both cards as plain Arabic text, to
 send to someone who knows the family; **«تنزيل ملف نصي»** saves the same text
 as a `.txt` file.
 
+An in-law whose name fits more than one person (a son of either of two
+people with the same name) is **one** suggestion: «قد يكون أحد هؤلاء:», each
+candidate with their own card and «مراجعة الدمج». The rules with a shared
+husband/wife, parent or child work for any name, however common.
+
 Names are compared like everywhere else on the site: hamza forms, ة/ه, ى/ي,
 diacritics, «بن/بنت» and the space in compound names don't matter
 («عبد الرحيم» = «عبدالرحيم»).
@@ -95,13 +102,41 @@ at it points at the entry that stays (K):
   ever deleted.
 - K keeps their branch.
 
-It all happens in one step in the database (`merge_people`): completely,
-or — if anything goes wrong — not at all.
+### «سيُدمج معه أيضاً» — the same children and spouses too
+
+When both entries have their own copy of the same family, merging only the
+two would leave the kept one with every child twice (two «علاء الدين», two
+«سارة»…). So a merge cascades:
+
+- each child of D with the same name as a child of K (spaces ignored,
+  same or unknown gender) is merged into K's child — and so on, down to
+  their children;
+- each husband/wife of D with the same name as one of K's is merged into
+  K's (their children then cascade the same way). Spouses go first, so the
+  children's mothers are one before the children are compared.
+
+The preview lists every such pair under **«سيُدمج معه أيضاً»** with both
+entries («(الأبناء)» / «(الزوجة)», and each child's mother), ticked. Untick
+a pair that isn't really the same person: it stays as two people, and so
+does everything below it. A pair that can't be merged (e.g. two different
+fathers) is shown unticked with the reason. The text under it says what will
+really happen, e.g. «سيُدمج ٤ أبناء متطابقين، وينتقل ابنان إلى نوال».
+
+It all happens in one step in the database (`merge_people_many`, which
+runs `merge_people` for each pair in order and re-checks each one):
+completely, or — if any pair is refused — not at all, and the message names
+the pair.
 
 ## Undo
 
 After a merge, «تم الدمج» is shown with **«تراجع عن الدمج»** until you close
-the screen. It puts back exactly what was there: the deleted entry (with
-the same id), every moved link, mother, shortcut and saved view, and K's
-fields as they were. It refuses, and changes nothing, if K or any of the
-moved links has been changed since — then fix it by hand.
+the screen. It undoes the whole cascade, last merge first, and puts back
+exactly what was there: every deleted entry (with the same id), every moved
+link, mother, shortcut and saved view, and the kept people's fields as they
+were. It refuses as a whole, and changes nothing, if any of them has been
+changed since — then fix it by hand.
+
+Right after a merge or an undo the list is refreshed from the database;
+until the fresh list arrives (a few seconds on the real site) it shows
+«جارٍ تحديث القائمة…», leaves out every pair naming someone who was just
+merged away, and the review buttons wait.
