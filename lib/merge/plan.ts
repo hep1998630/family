@@ -154,17 +154,36 @@ const FIELD_NAMES: Record<FillField, string> = {
   nickname: 'اللقب', birth_date: 'تاريخ الميلاد', bio: 'النبذة', photo_url: 'الصورة', gender: 'الجنس',
 }
 
-/** What the merge does, in plain Arabic, for the preview. */
-export function describeMerge(plan: MergePlan, keepName: string): string[] {
+/**
+ * What the merge does, in plain Arabic, for the preview. With `cascade`
+ * (lib/merge/cascade.ts), children and spouses merged with K's own are said
+ * as merged, not as moving: «سيُدمج ٤ أبناء متطابقين، وينتقل ابنان إلى نوال.»
+ */
+export function describeMerge(
+  plan: MergePlan, keepName: string,
+  cascade?: { items: { kind: string; parent: number | null; status: string }[] },
+): string[] {
   const m = plan.moves
   const lines: string[] = []
   const count = (n: number, one: string, two: string, many: string) =>
     n === 1 ? one : n === 2 ? two : `${ar(n)} ${many}`
+  const merged = (kind: string) => cascade?.items.filter(i => i.parent === 0 && i.kind === kind && i.status === 'merge').length ?? 0
+  const mergedChildren = merged('child'), mergedSpouses = merged('spouse')
+  const deeper = (cascade?.items.filter(i => i.parent !== null && i.parent !== 0 && i.status === 'merge').length) ?? 0
+  const spouse = (plan.keep.gender ?? plan.drop.gender) === 'female' ? ['زوج واحد متطابق', 'زوجان متطابقان', 'أزواج متطابقين'] as const
+    : ['زوجة واحدة متطابقة', 'زوجتان متطابقتان', 'زوجات متطابقات'] as const
+  const merging: string[] = []
+  if (mergedChildren) merging.push(count(mergedChildren, 'ابن واحد متطابق', 'ابنان متطابقان', 'أبناء متطابقين'))
+  if (mergedSpouses) merging.push(count(mergedSpouses, spouse[0], spouse[1], spouse[2]))
   const moving: string[] = []
-  if (m.children) moving.push(count(m.children, 'ابن واحد', 'ابنان', 'أبناء'))
+  const children = m.children - mergedChildren, partners = m.partners - mergedSpouses
+  if (children > 0) moving.push(count(children, 'ابن واحد', 'ابنان', 'أبناء'))
   if (m.parents) moving.push(count(m.parents, 'رابط بأحد الوالدين', 'رابطان بالوالدين', 'روابط بالوالدين'))
-  if (m.partners) moving.push(count(m.partners, 'زواج واحد', 'زواجان', 'زيجات'))
-  if (moving.length) lines.push(`سينتقل ${moving.join(' و')} إلى ${keepName}.`)
+  if (partners > 0) moving.push(count(partners, 'زواج واحد', 'زواجان', 'زيجات'))
+  if (merging.length && moving.length) lines.push(`سيُدمج ${merging.join(' و')}، وينتقل ${moving.join(' و')} إلى ${keepName}.`)
+  else if (merging.length) lines.push(`سيُدمج ${merging.join(' و')} مع ${keepName}.`)
+  else if (moving.length) lines.push(`سينتقل ${moving.join(' و')} إلى ${keepName}.`)
+  if (deeper) lines.push(`وسيُدمج كذلك ${count(deeper, 'شخص آخر متطابق', 'شخصان آخران متطابقان', 'أشخاص آخرون متطابقون')} من الأحفاد وأزواجهم (انظر القائمة).`)
   if (plan.fillsMother) lines.push(`ستُسجَّل الأم من البطاقة المحذوفة.`)
   if (plan.fills.length) lines.push(`ستُكمَل الخانات الفارغة: ${plan.fills.map(f => FIELD_NAMES[f]).join('، ')}.`)
   if (m.shortcuts) lines.push(`${count(m.shortcuts, 'بطاقة اختصار واحدة ستشير', 'بطاقتا اختصار ستشيران', 'بطاقات اختصار ستشير')} إلى ${keepName}.`)

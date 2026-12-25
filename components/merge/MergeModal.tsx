@@ -3,17 +3,20 @@
 // «دمج أشخاص مكررين» (owner only, see MERGE.md): two entries of the same
 // real person become one. Suggested pairs come from findDuplicates(); any
 // two can also be picked by hand. The preview says exactly what moves and
-// shows blocking conflicts in red; merge_people() (migration 010) does it
-// in one step, and it can be undone until this screen closes.
+// shows blocking conflicts in red. A merge cascades to same-named children
+// and spouses (lib/merge/cascade.ts, «سيُدمج معه أيضاً»); merge_people_many()
+// (migration 011) does the whole list in one step, and it can be undone
+// until this screen closes.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { indexTree, lineageName, type TreeIndex } from '@/lib/import/match'
-import { describePerson, describeText, type PersonDescription } from '@/lib/merge/describePerson'
+import { computeCascade, type CascadeItem } from '@/lib/merge/cascade'
+import { describePerson, describeText, shortLineage, type PersonDescription } from '@/lib/merge/describePerson'
 import { findDuplicates, type DuplicatePair } from '@/lib/merge/findDuplicates'
-import { defaultKeep, describeMerge, planMerge } from '@/lib/merge/plan'
+import { defaultKeep, describeMerge, parentsByRole, planMerge } from '@/lib/merge/plan'
 import { STRENGTH_LABEL } from '@/lib/merge/reasons'
 import { countSuggestions, pairKey, reviewText } from '@/lib/merge/review'
 import PersonDetails from '@/components/merge/PersonDetails'
@@ -22,8 +25,12 @@ import type { Json, ParentChildRow, PartnershipRow, PersonRow, RootRow, SavedVie
 
 const ar = (n: number) => n.toLocaleString('ar-EG')
 
-/** The part of merge_people()'s snapshot the page uses: saved views as they were. */
-interface MergeSnapshot { saved_views: { id: string; top_person_id: string; partner_id: string | null }[] }
+/** The part of merge_people()'s snapshot the page uses: who was removed, and saved views as they were. */
+interface MergeSnapshot { keep: string; drop: { id: string }; saved_views: { id: string; top_person_id: string; partner_id: string | null }[] }
+type ViewRow = Pick<SavedViewRow, 'id' | 'top_person_id' | 'partner_id'>
+/** How long to wait for the refreshed list before saying so. */
+const REFRESH_TIMEOUT_MS = 20_000
+const idsOf = (s: DuplicatePair) => [s.keepId, s.dropId, ...(s.candidates ?? []).map(c => c.keepId)]
 const btn = 'min-h-12 px-5 rounded-xl border-2 font-sans text-lg font-bold disabled:opacity-50'
 
 // «ليسا نفس الشخص»: kept in this browser only (a convenience, no database).
@@ -54,7 +61,22 @@ export default function MergeModal({
 }) {
   const tree = useMemo(() => ({ people, parentChild, partnerships, savedViews }), [people, parentChild, partnerships, savedViews])
   const idx = useMemo(() => indexTree(tree), [tree])
-  const suggestions = useMemo(() => findDuplicates(tree, idx, roots), [tree, idx, roots])
+  // After a merge (or undo), until the refreshed data arrives (seconds on the
+  // real site), the list is worked out from the old data: pairs naming the
+  // removed people are dropped at once, and the review buttons wait.
+  const [gone, setGone] = useState<Set<string>>(() => new Set())
+  const [refresh, setRefresh] = useState<{ from: PersonRow[]; timedOut: boolean } | null>(null)
+  useEffect(() => {
+    if (refresh && people !== refresh.from) { setRefresh(null); setGone(new Set()) }
+  }, [people, refresh])
+  useEffect(() => {
+    if (!refresh || refresh.timedOut) return
+    const t = setTimeout(() => setRefresh(r => (r ? { ...r, timedOut: true } : r)), REFRESH_TIMEOUT_MS)
+    return () => clearTimeout(t)
+  }, [refresh])
+  const refreshing = !!refresh
+  const allSuggestions = useMemo(() => findDuplicates(tree, idx, roots), [tree, idx, roots])
+  const suggestions = useMemo(() => (gone.size ? allSuggestions.filter(s => !idsOf(s).some(id => gone.has(id))) : allSuggestions), [allSuggestions, gone])
   const basePath = usePathname() || '/edit'
   // One description per person, worked out when first shown.
   const describe = useMemo(() => {
@@ -79,13 +101,13 @@ export default function MergeModal({
   const pending = useMemo(() => suggestions.filter(s => !dismissed.has(pairKey(s.keepId, s.dropId))), [suggestions, dismissed])
   const hiddenCount = suggestions.length - pending.length
   const visible = useMemo(() => pending.filter(s => {
-    const a = describe(s.keepId), b = describe(s.dropId)
-    if (!a || !b) return false
-    if (branch && a.rootId !== branch && b.rootId !== branch) return false
-    return !normalizeArabic(query) || matchesArabic(`${describeText(a)}\n${describeText(b)}`, query)
+    const cards = idsOf(s).map(describe)
+    if (cards.some(c => !c)) return false
+    if (branch && !cards.some(c => c!.rootId === branch)) return false
+    return !normalizeArabic(query) || matchesArabic(cards.map(c => describeText(c!)).join('\n'), query)
   }), [pending, describe, branch, query])
   const branchesInList = useMemo(() => {
-    const ids = new Set(suggestions.flatMap(s => [describe(s.keepId)?.rootId, describe(s.dropId)?.rootId]))
+    const ids = new Set(suggestions.flatMap(s => idsOf(s).map(id => describe(id)?.rootId)))
     return roots.filter(r => ids.has(r.id))
   }, [suggestions, describe, roots])
 
@@ -93,7 +115,8 @@ export default function MergeModal({
   const [copied, setCopied] = useState<string | null>(null)
   const reviewItems = () => pending.flatMap(pair => {
     const keep = describe(pair.keepId), drop = describe(pair.dropId)
-    return keep && drop ? [{ pair, keep, drop }] : []
+    const candidates = (pair.candidates ?? []).map(c => describe(c.keepId))
+    return keep && drop && candidates.every(Boolean) ? [{ pair, keep, drop, candidates: candidates as PersonDescription[] }] : []
   })
   const copyForReview = async () => {
     const text = reviewText(reviewItems())
@@ -123,8 +146,10 @@ export default function MergeModal({
   const [nameChoice, setNameChoice] = useState<'keep' | 'drop' | 'typed'>('keep')
   const [typedName, setTypedName] = useState('')
   const [stage, setStage] = useState<'choose' | 'saving' | 'done' | 'undoing' | 'undone'>('choose')
-  const [snapshot, setSnapshot] = useState<Json | null>(null)
-  const [mergedNames, setMergedNames] = useState<[string, string] | null>(null)
+  const [snapshots, setSnapshots] = useState<MergeSnapshot[] | null>(null)
+  const [mergedNames, setMergedNames] = useState<[string, string, number] | null>(null)
+  // Sub-pairs of the cascade the owner unticked (pairKey()s).
+  const [unticked, setUnticked] = useState<Set<string>>(() => new Set())
   const [message, setMessage] = useState<string | null>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const busy = stage === 'saving' || stage === 'undoing'
@@ -139,11 +164,20 @@ export default function MergeModal({
   }, [busy, onClose])
 
   const plan = useMemo(() => (pair ? planMerge(tree, pair.keepId, pair.dropId, idx) : null), [pair, tree, idx])
+  const cascade = useMemo(() => (pair && plan && !plan.conflicts.length ? computeCascade(tree, pair.keepId, pair.dropId, unticked) : null), [pair, plan, tree, unticked])
+  const toggle = (it: CascadeItem) => setUnticked(prev => {
+    const next = new Set(prev)
+    const k = pairKey(it.keepId, it.dropId)
+    if (next.has(k)) next.delete(k); else next.add(k)
+    return next
+  })
 
   const choose = (keepId: string, dropId: string, reason?: string) => {
+    if (refreshing) return
     setPair({ keepId, dropId, reason })
     setNameChoice('keep')
     setTypedName('')
+    setUnticked(new Set())
     setMessage(null)
   }
   const chooseManual = (which: 0 | 1, id: string | null) => {
@@ -166,22 +200,33 @@ export default function MergeModal({
     if (!plan || blockedBy) return
     setStage('saving')
     setMessage(null)
-    const { data, error } = await createClient().rpc('merge_people', {
-      p: { keep: plan.keep.id, drop: plan.drop.id, name: finalName },
-    })
+    // The chosen pair (with its name) and every ticked pair it cascades into, in order.
+    const pairs = (cascade?.pairs ?? [{ keep: plan.keep.id, drop: plan.drop.id }])
+      .map((x, i) => (i === 0 ? { ...x, name: finalName } : x))
+    const { data, error } = await createClient().rpc('merge_people_many', { p: { pairs } as unknown as Json })
     if (error) {
       setStage('choose')
-      setMessage(/merge_people/.test(error.message) && /find|exist|schema cache/i.test(error.message)
-        ? 'لم يتم الدمج: الدمج غير مفعّل بعد في قاعدة البيانات (الترحيل 010).'
-        : error.message.startsWith('لا يمكن الدمج') ? error.message
+      setMessage(/merge_people_many/.test(error.message) && /find|exist|schema cache/i.test(error.message)
+        ? 'لم يتم الدمج: الدمج المتسلسل غير مفعّل بعد في قاعدة البيانات (الترحيل 011).'
+        : error.message.startsWith('لم يتم') ? error.message
         : `لم يتم الدمج: ${error.message}`)
       return
     }
-    const snap = (data as unknown as { snapshot: MergeSnapshot }).snapshot
-    setSnapshot(snap as unknown as Json)
-    const swap = (v: string | null) => (v === plan.drop.id ? plan.keep.id : v)
-    onViewsChanged?.(snap.saved_views.map(v => ({ id: v.id, top_person_id: swap(v.top_person_id)!, partner_id: swap(v.partner_id) })))
-    setMergedNames([finalName, plan.drop.name])
+    const snaps = (data as unknown as { snapshots: MergeSnapshot[] }).snapshots
+    setSnapshots(snaps)
+    // Saved views as they are now: each merge moved them on from the one before.
+    const views = new Map<string, ViewRow>()
+    for (const snap of snaps) {
+      const swap = (v: string | null) => (v === snap.drop.id ? snap.keep : v)
+      for (const v of snap.saved_views) {
+        const cur = views.get(v.id) ?? v
+        views.set(v.id, { id: v.id, top_person_id: swap(cur.top_person_id)!, partner_id: swap(cur.partner_id) })
+      }
+    }
+    onViewsChanged?.([...views.values()])
+    setMergedNames([finalName, plan.drop.name, snaps.length - 1])
+    setGone(new Set(snaps.map(x => x.drop.id)))
+    setRefresh({ from: people, timedOut: false })
     setStage('done')
     setPair(null)
     setManual([null, null])
@@ -189,14 +234,19 @@ export default function MergeModal({
   }
 
   const undo = async () => {
-    if (!snapshot) return
+    if (!snapshots) return
     setStage('undoing')
     setMessage(null)
-    const { error } = await createClient().rpc('undo_merge', { s: snapshot })
+    const { error } = await createClient().rpc('undo_merge_many', { s: { snapshots } as unknown as Json })
     if (error) { setStage('done'); setMessage(`تعذّر التراجع: ${error.message}`); return }
     setStage('undone')
-    onViewsChanged?.((snapshot as unknown as MergeSnapshot).saved_views)
-    setSnapshot(null)
+    // Views back as they were before the first merge (the earliest snapshot that saw them).
+    const views = new Map<string, ViewRow>()
+    for (const snap of [...snapshots].reverse()) for (const v of snap.saved_views) views.set(v.id, v)
+    onViewsChanged?.([...views.values()])
+    setSnapshots(null)
+    setGone(new Set())
+    setRefresh({ from: people, timedOut: false })
     onMerged(null)
   }
 
@@ -226,7 +276,8 @@ export default function MergeModal({
               ) : (
                 <>
                   <p className="font-sans text-xl font-bold text-green-800">
-                    تم الدمج: «{mergedNames[1]}» أصبح «{mergedNames[0]}».
+                    تم الدمج: «{mergedNames[1]}» أصبح «{mergedNames[0]}»
+                    {mergedNames[2] > 0 && `، ومعه ${mergedNames[2] === 1 ? 'دمج آخر' : mergedNames[2] === 2 ? 'دمجان آخران' : `${ar(mergedNames[2])} عمليات دمج أخرى`} لأبناء وأزواج متطابقين`}.
                   </p>
                   <button onClick={undo} disabled={busy} className={`${btn} self-start border-red-400 text-red-700 hover:bg-red-600 hover:text-white`}>
                     {stage === 'undoing' ? 'جارٍ التراجع…' : 'تراجع عن الدمج'}
@@ -235,6 +286,14 @@ export default function MergeModal({
                 </>
               )}
             </div>
+          )}
+
+          {refreshing && (
+            <p role="status" data-testid="merge-refreshing" className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 font-sans text-lg font-semibold text-amber-900">
+              {refresh!.timedOut
+                ? 'لم تصل القائمة المحدّثة بعد — أغلق هذه النافذة وحدّث الصفحة قبل دمج آخر.'
+                : 'جارٍ تحديث القائمة…'}
+            </p>
           )}
 
           {message && (
@@ -283,8 +342,19 @@ export default function MergeModal({
                   {plan.conflicts.map((c, i) => <li key={i}>{c}</li>)}
                 </ul>
               )}
+              {cascade && cascade.items.length > 1 && (
+                <section data-testid="merge-cascade" className="bg-parchment rounded-2xl border-2 border-slate-200 p-4 flex flex-col gap-2">
+                  <h3 className="font-sans text-lg font-bold text-charcoal">سيُدمج معه أيضاً</h3>
+                  <p className="font-sans text-base text-walnut-light">أبناء وأزواج بالاسم نفسه عند الاثنين — هم الأشخاص أنفسهم. أزل العلامة عمّن ليس كذلك.</p>
+                  <ul className="flex flex-col gap-2">
+                    {cascade.items.slice(1).map(it => (
+                      <CascadeRow key={pairKey(it.keepId, it.dropId)} it={it} idx={idx} disabled={busy} onToggle={() => toggle(it)} />
+                    ))}
+                  </ul>
+                </section>
+              )}
               <ul data-testid="merge-moves" className="list-disc pr-6 font-sans text-lg text-charcoal flex flex-col gap-1">
-                {describeMerge(plan, finalName || plan.keep.name).map((l, i) => <li key={i}>{l}</li>)}
+                {describeMerge(plan, finalName || plan.keep.name, cascade ?? undefined).map((l, i) => <li key={i}>{l}</li>)}
               </ul>
 
               {blockedBy && <p data-testid="merge-blocked" className="font-sans text-base font-semibold text-amber-800">{blockedBy}</p>}
@@ -367,8 +437,8 @@ export default function MergeModal({
                         {visible.map(s => {
                           const a = describe(s.keepId), b = describe(s.dropId)
                           return a && b ? (
-                            <Suggestion key={pairKey(s.keepId, s.dropId)} s={s} a={a} b={b} basePath={basePath}
-                              onReview={() => choose(s.keepId, s.dropId, s.reason)} onDismiss={() => dismiss(s)} />
+                            <Suggestion key={pairKey(s.keepId, s.dropId)} s={s} a={a} b={b} describe={describe} basePath={basePath} disabled={refreshing}
+                              onReview={(keepId, reason) => choose(keepId, s.dropId, reason)} onDismiss={() => dismiss(s)} />
                           ) : null
                         })}
                       </ul>
@@ -379,8 +449,8 @@ export default function MergeModal({
                 <div className="flex flex-col gap-3">
                   <p className="font-sans text-lg text-charcoal">اختر الشخصين اللذين هما الشخص نفسه:</p>
                   <div className="grid gap-3 md:grid-cols-2">
-                    <PersonPicker label="الشخص الأول" testId="merge-pick-a" value={manual[0]} onChange={id => chooseManual(0, id)} idx={idx} describe={describe} basePath={basePath} />
-                    <PersonPicker label="الشخص الثاني" testId="merge-pick-b" value={manual[1]} onChange={id => chooseManual(1, id)} idx={idx} describe={describe} basePath={basePath} />
+                    <PersonPicker label="الشخص الأول" testId="merge-pick-a" value={manual[0]} onChange={id => chooseManual(0, id)} idx={idx} describe={describe} basePath={basePath} gone={gone} disabled={refreshing} />
+                    <PersonPicker label="الشخص الثاني" testId="merge-pick-b" value={manual[1]} onChange={id => chooseManual(1, id)} idx={idx} describe={describe} basePath={basePath} gone={gone} disabled={refreshing} />
                   </div>
                 </div>
               )}
@@ -393,43 +463,111 @@ export default function MergeModal({
   )
 }
 
-function Suggestion({ s, a, b, basePath, onReview, onDismiss }: {
-  s: DuplicatePair; a: PersonDescription; b: PersonDescription; basePath: string; onReview: () => void; onDismiss: () => void
+const StrengthTag = ({ strength }: { strength: DuplicatePair['strength'] }) => (
+  <span className={`self-start shrink-0 px-3 py-1 rounded-full border-2 font-sans text-base font-bold ${strength === 'strong' ? 'bg-green-100 border-green-300 text-green-900' : 'bg-amber-100 border-amber-300 text-amber-900'}`}>
+    {STRENGTH_LABEL[strength]}
+  </span>
+)
+
+function Suggestion({ s, a, b, describe, basePath, disabled, onReview, onDismiss }: {
+  s: DuplicatePair; a: PersonDescription; b: PersonDescription; describe: (id: string) => PersonDescription | null
+  basePath: string; disabled: boolean; onReview: (keepId: string, reason: string) => void; onDismiss: () => void
 }) {
+  const review = (keepId: string, reason: string) => (
+    <button onClick={() => onReview(keepId, reason)} disabled={disabled} className={`${btn} bg-walnut border-walnut text-white`}>مراجعة الدمج</button>
+  )
+  const dismissButton = <button onClick={onDismiss} disabled={disabled} className={`${btn} border-slate-300 text-slate-700`}>ليسا نفس الشخص</button>
+  const head = (
+    <div className="flex flex-col sm:flex-row sm:items-start gap-2">
+      <StrengthTag strength={s.strength} />
+      <p className="flex-1 min-w-0 font-sans text-lg font-semibold text-charcoal leading-relaxed" data-testid="merge-reason">{s.reason}</p>
+    </div>
+  )
+  if (s.candidates && s.candidates.length > 1) {
+    // One in-law who fits several people: their card, then each candidate with its own button.
+    return (
+      <li data-testid="merge-suggestion" data-keep={s.keepId} data-drop={s.dropId} data-candidates={s.candidates.length}
+        className="bg-white rounded-2xl border-2 border-slate-200 p-4 flex flex-col gap-3">
+        {head}
+        <PersonDetails d={b} basePath={basePath} />
+        <p className="font-sans text-lg font-bold text-charcoal">قد يكون أحد هؤلاء:</p>
+        <ul className="grid gap-3 md:grid-cols-2">
+          {s.candidates.map(c => {
+            const d = describe(c.keepId)
+            return d ? (
+              <li key={c.keepId} data-testid="merge-candidate" data-keep={c.keepId} className="min-w-0 flex flex-col gap-2">
+                <PersonDetails d={d} basePath={basePath} />
+                <div className="flex flex-col sm:flex-row sm:items-start gap-2">
+                  <StrengthTag strength={c.strength} />
+                  <p className="font-sans text-base text-charcoal leading-relaxed">{c.reason}</p>
+                </div>
+                {review(c.keepId, c.reason)}
+              </li>
+            ) : null
+          })}
+        </ul>
+        <div className="flex flex-wrap gap-3">{dismissButton}</div>
+      </li>
+    )
+  }
   return (
     <li data-testid="merge-suggestion" data-keep={s.keepId} data-drop={s.dropId} className="bg-white rounded-2xl border-2 border-slate-200 p-4 flex flex-col gap-3">
-      <div className="flex flex-col sm:flex-row sm:items-start gap-2">
-        <span className={`self-start shrink-0 px-3 py-1 rounded-full border-2 font-sans text-base font-bold ${s.strength === 'strong' ? 'bg-green-100 border-green-300 text-green-900' : 'bg-amber-100 border-amber-300 text-amber-900'}`}>
-          {STRENGTH_LABEL[s.strength]}
-        </span>
-        <p className="flex-1 min-w-0 font-sans text-lg font-semibold text-charcoal leading-relaxed" data-testid="merge-reason">{s.reason}</p>
-      </div>
+      {head}
       <div className="grid gap-3 md:grid-cols-2">
         <PersonDetails d={a} basePath={basePath} />
         <PersonDetails d={b} basePath={basePath} />
       </div>
       <div className="flex flex-wrap gap-3">
-        <button onClick={onReview} className={`${btn} bg-walnut border-walnut text-white`}>مراجعة الدمج</button>
-        <button onClick={onDismiss} className={`${btn} border-slate-300 text-slate-700`}>ليسا نفس الشخص</button>
+        {review(s.keepId, s.reason)}
+        {dismissButton}
       </div>
     </li>
   )
 }
 
+/** One sub-pair of the cascade: ticked by default, unticked and disabled with its reason on a conflict. */
+function CascadeRow({ it, idx, disabled, onToggle }: { it: CascadeItem; idx: TreeIndex; disabled: boolean; onToggle: () => void }) {
+  const keep = idx.byId.get(it.keepId)
+  const label = it.kind === 'child' ? '(الأبناء)' : keep?.gender === 'male' ? '(الزوج)' : '(الزوجة)'
+  const off = it.status === 'conflict' || it.status === 'parentOff'
+  // Both copies usually have the same father: which mother tells them apart.
+  const side = (id: string) => {
+    const mother = it.kind === 'child' ? parentsByRole(id, idx).mother : null
+    const p = idx.byId.get(id)
+    return mother ? `${shortLineage(id, idx)} (${p?.gender === 'female' ? 'أمها' : 'أمه'} ${mother.name})` : shortLineage(id, idx)
+  }
+  return (
+    <li data-testid="merge-cascade-item" data-keep={it.keepId} data-drop={it.dropId} data-status={it.status}
+      style={{ marginInlineStart: `${Math.min(it.depth - 1, 5) * 1.25}rem` }}
+      className={`rounded-xl border-2 p-3 bg-white flex flex-col gap-1 ${it.status === 'conflict' ? 'border-red-300' : 'border-slate-200'}`}>
+      <label className={`flex items-start gap-3 font-sans text-lg ${off ? 'opacity-70' : 'cursor-pointer'}`}>
+        <input type="checkbox" checked={it.status === 'merge'} disabled={off || disabled} onChange={onToggle} className="mt-1 w-6 h-6 accent-walnut shrink-0" />
+        <span className="min-w-0 name-text">
+          <span className="font-bold text-walnut-light">{label} </span>
+          {side(it.keepId)} <span className="text-walnut-light">و</span> {side(it.dropId)}
+        </span>
+      </label>
+      {it.status === 'conflict' && <p className="font-sans text-base font-semibold text-red-700 pr-9">لا يمكن دمجهما: {it.conflicts.join(' ؛ ')}</p>}
+      {it.status === 'parentOff' && <p className="font-sans text-base text-walnut-light pr-9">لن يُدمجا، لأن الدمج الذي فوقهما لن يتم.</p>}
+    </li>
+  )
+}
+
 /** Search the tree (Arabic-aware) and choose one person. */
-function PersonPicker({ label, testId, value, onChange, idx, describe, basePath }: {
+function PersonPicker({ label, testId, value, onChange, idx, describe, basePath, gone, disabled }: {
   label: string; testId: string; value: string | null; onChange: (id: string | null) => void
-  idx: TreeIndex; describe: (id: string) => PersonDescription | null; basePath: string
+  idx: TreeIndex; describe: (id: string) => PersonDescription | null; basePath: string; gone: Set<string>; disabled: boolean
 }) {
   const [q, setQ] = useState('')
   const results = useMemo(() => {
     if (!normalizeArabic(q)) return []
     return idx.realPeople
+      .filter(p => !gone.has(p.id))
       .map(p => ({ id: p.id, label: lineageName(p.id, idx) }))
       .filter(x => matchesArabic(x.label, q))
       .slice(0, 8)
-  }, [q, idx])
-  const d = value ? describe(value) : null
+  }, [q, idx, gone])
+  const d = value && !gone.has(value) ? describe(value) : null
   if (d) {
     return (
       <div className="min-w-0 flex flex-col gap-2" data-testid={testId}>
@@ -456,6 +594,7 @@ function PersonPicker({ label, testId, value, onChange, idx, describe, basePath 
           <li key={x.id}>
             <button
               onClick={() => onChange(x.id)}
+              disabled={disabled}
               className="w-full text-right min-h-12 px-4 rounded-xl bg-parchment border-2 border-slate-200 font-sans text-lg hover:border-walnut name-text"
             >
               {x.label}

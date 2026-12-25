@@ -2,12 +2,13 @@
 
 ## Applying migrations on a new Supabase project
 
-Run `supabase/migrations/001_initial_schema.sql` through `010_merge_people.sql`
+Run `supabase/migrations/001_initial_schema.sql` through `011_merge_cascade.sql`
 **in order** — each one depends on the schema the previous one created.
 **With two family sites, run every migration in both Supabase projects**
 (see «إضافة شجرة عائلة ثانية» in [DEPLOYMENT.md](./DEPLOYMENT.md)).
-`010_merge_people.sql` is what «دمج أشخاص مكررين» needs (see
-[MERGE.md](./MERGE.md)) — run it in both projects before publishing it.
+`010_merge_people.sql` and `011_merge_cascade.sql` are what «دمج أشخاص
+مكررين» needs (see [MERGE.md](./MERGE.md)) — run them in both projects before
+publishing it.
 This matters more than it used to: since 2026-05-30, new Supabase projects
 no longer auto-grant table access to the `anon`/`authenticated` roles by
 default, so `004_grant_data_api_access.sql` is not optional on a project
