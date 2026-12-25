@@ -21,7 +21,8 @@
     "e2e:search-layout": "node e2e/search-layout.mjs",
     "e2e:site-settings": "node e2e/site-settings.mjs",
     "e2e:import-family": "node e2e/import-family.mjs",
-    "e2e:merge-duplicates": "node e2e/merge-duplicates.mjs"
+    "e2e:merge-duplicates": "node e2e/merge-duplicates.mjs",
+    "e2e:children-under-father": "node e2e/children-under-father.mjs"
   },
   "dependencies": {
     "@netlify/plugin-nextjs": "^5.15.9",
