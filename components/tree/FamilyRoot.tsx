@@ -5,7 +5,8 @@ import ShortcutNode from '@/components/nodes/ShortcutNode'
 import ReferenceNode from '@/components/nodes/ReferenceNode'
 import ConnectorLines from '@/components/tree/ConnectorLines'
 import ShowMoreButton from '@/components/tree/ShowMoreButton'
-import { NODE_HEIGHT, SHOW_MORE_GAP, SHOW_MORE_HEIGHT } from '@/lib/tree/layout'
+import ChildrenElsewhereNote from '@/components/tree/ChildrenElsewhereNote'
+import { CHILDREN_NOTE_GAP, NODE_HEIGHT, SHOW_MORE_GAP, SHOW_MORE_HEIGHT } from '@/lib/tree/layout'
 import type { LayoutedRoot } from '@/types'
 import type { PersonRow } from '@/lib/supabase/types'
 
@@ -128,6 +129,19 @@ export default function FamilyRoot({
           />
         )
       })}
+
+      {/* A wife's side: «٥ أبناء — عند والدهم …» under her husband's reference card */}
+      {allNodes.filter(n => n.isReference && n.childrenElsewhere).map(n => (
+        <ChildrenElsewhereNote
+          key={`elsewhere-${n.ownerPersonId}-${n.person.id}`}
+          x={n.x}
+          y={n.y + NODE_HEIGHT + CHILDREN_NOTE_GAP}
+          count={n.childrenElsewhere!.count}
+          allFemale={n.childrenElsewhere!.allFemale}
+          fatherName={peopleById.get(n.childrenElsewhere!.fatherId)?.name ?? n.person.name}
+          onClick={() => onNavigateToOriginal(n.childrenElsewhere!.fatherId)}
+        />
+      ))}
 
       {/* "Show more generations" affordance for nodes cut off by maxDepth */}
       {onExpand && allNodes.filter(n => n.truncated).map(n => (

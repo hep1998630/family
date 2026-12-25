@@ -31,6 +31,12 @@ export interface TreeNode {
    * render here instead.
    */
   truncated?: boolean
+  /**
+   * For a husband's reference card beside his wife: their children are drawn
+   * under him in his own place (both have their own place in the branch), so
+   * the card says how many and links there («٥ أبناء — عند والدهم …»).
+   */
+  childrenElsewhere?: { count: number; allFemale: boolean; fatherId: string }
 }
 
 // ── A fully laid-out family root ──────────────────────────────────────────────
