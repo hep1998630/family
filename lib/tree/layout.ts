@@ -7,6 +7,11 @@
 //  - Partners sit side-by-side horizontally, connected by a marriage line
 //  - Multiple partners all laid out horizontally
 //  - All children listed below the person regardless of which partner is their mother
+//  - When both parents have their own place in the branch (a daughter of the
+//    family married to a son of the family), the children are drawn under
+//    the FATHER — decided per child up front (childSides), never by which
+//    parent the traversal happens to reach first — and the mother's side
+//    shows a note on the husband's reference card («٥ أبناء — عند والدهم …»)
 //  - Children are centered under their parent group
 //
 // Two entry points share the same node/edge/position logic:
@@ -30,6 +35,28 @@ export const ROOT_OFFSET_X = 180  // base X offset between separate family roots
 /** The «عرض أجيال إضافية» button under a node cut off by maxDepth. */
 export const SHOW_MORE_GAP = 16      // between the node and the button
 export const SHOW_MORE_HEIGHT = 88   // the button's (fixed) height
+/** The «… عند والدهم …» note under a husband's reference card (see childrenElsewhere). */
+export const CHILDREN_NOTE_GAP = 10
+export const CHILDREN_NOTE_HEIGHT = 72
+/** Extra room below a couple whose reference partner carries that note. */
+export const noteSpace = (node: TreeNode) =>
+  node.partners.some(p => p.childrenElsewhere) ? CHILDREN_NOTE_GAP + CHILDREN_NOTE_HEIGHT : 0
+
+const ar = (n: number) => n.toLocaleString('ar-EG')
+
+/**
+ * «٥ أبناء — عند والدهم أحمد ↗»: how many of a couple's children are drawn
+ * under the father elsewhere in the tree. «ابن واحد», «ابنان», «٣ أبناء»,
+ * «١١ ابناً»; all daughters: «بنت واحدة», «بنتان», «٣ بنات».
+ */
+export function childrenElsewhereLabel(count: number, allFemale: boolean, fatherName: string): string {
+  const many = count % 100 >= 3 && count % 100 <= 10
+  const what = allFemale
+    ? count === 1 ? 'بنت واحدة' : count === 2 ? 'بنتان' : `${ar(count)} ${many ? 'بنات' : 'بنتاً'}`
+    : count === 1 ? 'ابن واحد' : count === 2 ? 'ابنان' : `${ar(count)} ${many ? 'أبناء' : 'ابناً'}`
+  const their = count === 1 ? (allFemale ? 'والدها' : 'والده') : count === 2 ? 'والدهما' : allFemale ? 'والدهن' : 'والدهم'
+  return `${what} — عند ${their} ${fatherName} ↗`
+}
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
@@ -61,7 +88,8 @@ export function computeLayout(
     if (!rootPerson) continue
 
     // Build tree recursively, starting with a temporary position
-    const rootNode = buildTreeNode(rootPerson, { ...base, childIdsSet, visited: new Set<string>(), maxDepth }, 0)
+    const childSides = computeChildSides(people, base, childIdsSet, rootPerson.id)
+    const rootNode = buildTreeNode(rootPerson, { ...base, childIdsSet, childSides, visited: new Set<string>(), maxDepth }, 0)
     const subtreeWidth = computeSubtreeWidth(rootNode)
     results.push(positionTree(root, rootNode, canvasOffsetX))
 
@@ -113,12 +141,15 @@ export function computeViewLayout(
   if (!top || !root) return null
 
   const ambiguous = new Set<string>()
+  // Only people drawn as someone's child *inside this view* are shown as
+  // a reference when they appear as a partner; a wife whose parents are
+  // outside the view gets a normal node.
+  const childIdsSet = descendantIds(top.id, base)
   const ctx: BuildContext = {
     ...base,
-    // Only people drawn as someone's child *inside this view* are shown as
-    // a reference when they appear as a partner; a wife whose parents are
-    // outside the view gets a normal node.
-    childIdsSet: descendantIds(top.id, base),
+    childIdsSet,
+    // A father outside the view doesn't take the children away from it.
+    childSides: computeChildSides(people, base, childIdsSet, top.id),
     visited: new Set<string>(),
     maxDepth: maxDepth ?? Infinity,
     top: { partnerFilterId: partnerFilterId ?? null, ambiguous },
@@ -260,10 +291,14 @@ interface BaseContext {
   childrenMap: Map<string, string[]>
   /** child id → ids of their parents in parent_child */
   parentsMap: Map<string, string[]>
+  /** mother id → ids of the people whose mother_id she is */
+  mothersMap: Map<string, string[]>
 }
 
 interface BuildContext extends BaseContext {
   childIdsSet: Set<string>
+  /** child id → the father they're drawn under (see computeChildSides). */
+  childSides: Map<string, string>
   visited: Set<string>
   maxDepth: number
   /** Saved-view rules for the top person (depth 0) only. */
@@ -280,12 +315,43 @@ function buildContext(
     if (!parentsMap.has(pc.child_id)) parentsMap.set(pc.child_id, [])
     parentsMap.get(pc.child_id)!.push(pc.parent_id)
   }
+  const mothersMap = new Map<string, string[]>()
+  for (const p of people) {
+    if (!p.mother_id) continue
+    if (!mothersMap.has(p.mother_id)) mothersMap.set(p.mother_id, [])
+    mothersMap.get(p.mother_id)!.push(p.id)
+  }
   return {
     peopleById: new Map<string, PersonRow>(people.map(p => [p.id, p])),
     partnerMap: buildPartnerMap(partnerships),
     childrenMap: buildChildrenMap(parentChildRows),
     parentsMap,
+    mothersMap,
   }
+}
+
+/**
+ * Which children are drawn under their father, decided once per child, so
+ * the side never depends on the order the tree is walked in: a child whose
+ * father has his own full place in the same branch (he's drawn as someone's
+ * child there, or he's the founder / the view's top person) is drawn under
+ * him — never under the mother, even when she's reached first. A father with
+ * no place of his own (a husband from outside, drawn beside her) isn't in
+ * the map: the children stay under the couple at her node, as before.
+ */
+function computeChildSides(people: PersonRow[], ctx: BaseContext, childIdsSet: Set<string>, topId: string): Map<string, string> {
+  const sides = new Map<string, string>()
+  for (const c of people) {
+    if (c.is_shortcut) continue
+    const fatherId = (ctx.parentsMap.get(c.id) ?? []).find(pid => {
+      const p = ctx.peopleById.get(pid)
+      return !!p && pid !== c.mother_id && (p.gender === 'male' || (p.gender === null && !!c.mother_id))
+    })
+    const father = fatherId ? ctx.peopleById.get(fatherId) : undefined
+    if (!father || father.is_shortcut || father.root_id !== c.root_id) continue
+    if (childIdsSet.has(father.id) || father.id === topId) sides.set(c.id, father.id)
+  }
+  return sides
 }
 
 function buildTreeNode(person: PersonRow, ctx: BuildContext, depth: number): TreeNode {
@@ -344,10 +410,27 @@ function buildTreeNode(person: PersonRow, ctx: BuildContext, depth: number): Tre
   // built, so a sibling's subtree that already placed it wins). A saved
   // view's top person is the exception: it shows their children wherever
   // those belong.
+  //
+  // A child whose father has his own place in the branch is drawn under him
+  // (childSides), so the mother's node leaves it out — whichever is reached
+  // first. Her husband's reference card says where they are instead.
+  const drawnUnderFather = (cid: string) => {
+    const f = ctx.childSides.get(cid)
+    return !!f && f !== person.id
+  }
   const unvisitedChildren = allChildIds
     .map(cid => peopleById.get(cid))
     .filter((p): p is PersonRow =>
-      !!p && !visited.has(p.id) && (!!topRules || p.root_id === person.root_id))
+      !!p && !visited.has(p.id) && (!!topRules || p.root_id === person.root_id) && !drawnUnderFather(p.id))
+
+  for (const pn of partnerNodes) {
+    if (!pn.isReference) continue
+    const fatherId = pn.person.id
+    const kids = [...new Set([...ownChildIds, ...(ctx.mothersMap.get(person.id) ?? [])])]
+      .map(cid => peopleById.get(cid))
+      .filter((c): c is PersonRow => !!c && ctx.childSides.get(c.id) === fatherId && c.root_id === pn.person.root_id)
+    if (kids.length) pn.childrenElsewhere = { count: kids.length, allFemale: kids.every(k => k.gender === 'female'), fatherId }
+  }
 
   // Depth cap reached and there's real children below: stop recursing and
   // flag this node so the UI can offer a "show more generations" action
@@ -442,7 +525,7 @@ function assignPositions(node: TreeNode, x: number, y: number): void {
   if (node.children.length === 0) return
 
   const coupleMidX = coupleX + coupleWidth / 2
-  const childY = y + NODE_HEIGHT + V_GAP
+  const childY = y + NODE_HEIGHT + noteSpace(node) + V_GAP
 
   // If all children are leaf nodes, stack them vertically to reduce horizontal sprawl
   const allChildrenAreLeaves = node.children.every(c => c.children.length === 0)
@@ -455,8 +538,9 @@ function assignPositions(node: TreeNode, x: number, y: number): void {
     let stackY = childY
     for (const child of node.children) {
       assignPositions(child, stackLeft, stackY)
-      // A cut-off child has the «عرض أجيال إضافية» button below it.
-      stackY += NODE_HEIGHT + LEAF_V_GAP + (child.truncated ? SHOW_MORE_GAP + SHOW_MORE_HEIGHT : 0)
+      // A cut-off child has the «عرض أجيال إضافية» button below it, and a
+      // mother whose children are under their father has a note below her husband's card.
+      stackY += NODE_HEIGHT + LEAF_V_GAP + noteSpace(child) + (child.truncated ? SHOW_MORE_GAP + SHOW_MORE_HEIGHT : 0)
     }
     return
   }
