@@ -206,3 +206,41 @@ describe('planMerge', () => {
     expect(planMerge(t, 'kw', 'dw')!.conflicts).toEqual(['«ريم» ستصبح له أمّان: هند وسلمى.'])
   })
 })
+
+describe('findDuplicates: common names and one in-law with several candidates', () => {
+  it('two siblings «محمد» with the same parents are found even among 40 «محمد»', () => {
+    const t: ExistingTree = {
+      people: [person('sal', 'صالح', 'male'), person('wd', 'وداد', 'female'), person('m1', 'محمد', 'male', { mother_id: 'wd' }), person('m2', 'مُحمّد', 'male', { mother_id: 'wd' })],
+      parentChild: [link('sal', 'm1'), link('sal', 'm2')],
+      partnerships: [marry('sal', 'wd')],
+    }
+    for (let i = 0; i < 38; i++) {
+      t.people.push(person(`f${i}`, `أب ${i}`, 'male'), person(`x${i}`, 'محمد', 'male'))
+      t.parentChild.push(link(`f${i}`, `x${i}`))
+    }
+    expect(t.people.filter(p => p.name.replace(/[ًٌٍَُِّْ]/g, '') === 'محمد')).toHaveLength(40)
+    const found = findDuplicates(t)
+    expect(found.map(p => [p.keepId, p.dropId].sort().join())).toEqual(['m1,m2'])
+    expect(found[0]).toMatchObject({ rule: 'sharedLink', reason: 'الاثنان أبناء لصالح', strength: 'strong' })
+  })
+
+  it('an in-law who fits two different people is ONE suggestion, with both listed', () => {
+    const t: ExistingTree = {
+      people: [
+        person('mn1', 'منصور', 'male'), person('mn2', 'منصور', 'male'),
+        person('k1', 'خالد', 'male'), person('k2', 'خالد', 'male'),
+        person('kin', 'خالد منصور', 'male', { root_id: 'B' }), person('dima', 'ديما', 'female', { root_id: 'B' }),
+      ],
+      parentChild: [link('mn1', 'k1'), link('mn2', 'k2')],
+      partnerships: [marry('kin', 'dima')],
+    }
+    const found = findDuplicates(t)
+    expect(found).toHaveLength(1)
+    expect(found[0]).toMatchObject({
+      dropId: 'kin', rule: 'lineage', strength: 'review',
+      reason: 'يظهر «خالد منصور» زوجاً لديما بلا والدين، واسمه يطابق شخصين في الشجرة.',
+    })
+    expect(found[0].candidates!.map(c => c.keepId)).toEqual(['k1', 'k2'])
+    expect(found[0].candidates![0].reason).toBe('يظهر مرتين: مرة ابناً لمنصور، ومرة زوجاً لديما باسم «خالد منصور» بلا والدين.')
+  })
+})

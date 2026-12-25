@@ -19,6 +19,18 @@ export function lineageReason(o: { female: boolean; father: string; branch: stri
     : `يظهر مرتين: مرة ابناً ${li(o.father)}${where}، ومرة زوجاً${spouses} باسم «${o.inLawName}» بلا والدين.`
 }
 
+/**
+ * One in-law who fits several people: «يظهر «خالد منصور» زوجاً لديما بلا
+ * والدين، واسمه يطابق شخصين في الشجرة.» — female: «تظهر … زوجةً … واسمها …».
+ */
+export function lineageGroupReason(o: { female: boolean; inLawName: string; spouses: string[]; count: number }): string {
+  const spouses = o.spouses.length ? ` ${joinAnd(o.spouses.map(li))}` : ''
+  const n = o.count === 2 ? 'شخصين' : `${o.count.toLocaleString('ar-EG')} أشخاص`
+  return o.female
+    ? `تظهر «${o.inLawName}» زوجةً${spouses} بلا والدين، واسمها يطابق ${n} في الشجرة.`
+    : `يظهر «${o.inLawName}» زوجاً${spouses} بلا والدين، واسمه يطابق ${n} في الشجرة.`
+}
+
 /** What the two share: «الاثنان متزوجان من ابتهال» / «الاثنان أبناء لعبدالرحمن» / «الاثنان والدان لأحمد». */
 export function sharedReason(kind: 'partner' | 'parent' | 'child', female: boolean, name: string): string {
   if (kind === 'partner') return female ? `الاثنتان متزوجتان من ${name}` : `الاثنان متزوجان من ${name}`

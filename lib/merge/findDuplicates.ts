@@ -13,7 +13,7 @@ import { compactName, firstName } from '@/lib/import/names'
 import { normalizeArabic } from '@/lib/search/arabic'
 import type { PersonRow } from '@/lib/supabase/types'
 import { defaultKeep, isAncestor, parentsByRole } from './plan'
-import { lineageReason, sameSpouseReason, sharedReason, type Strength } from './reasons'
+import { lineageGroupReason, lineageReason, sameSpouseReason, sharedReason, type Strength } from './reasons'
 
 export const MAX_SUGGESTIONS = 200
 
@@ -28,6 +28,12 @@ export interface DuplicatePair {
   reason: string
   /** «قوي»: name + father with a matching spouse or children, or a shared link; else «يحتاج مراجعة». */
   strength: Strength
+  /**
+   * An in-law whose name fits more than one person («خالد منصور» = a son of
+   * either of two «منصور»): ONE suggestion, «قد يكون أحد هؤلاء:», each
+   * candidate with its own reason. `keepId` is the first of them.
+   */
+  candidates?: { keepId: string; reason: string; strength: Strength }[]
 }
 
 /** «بن» / «بنت» / «ابن» between the names don't matter: «نوال بنت عبدالرحيم» ≡ «نوال عبدالرحيم». */
@@ -84,7 +90,9 @@ export function findDuplicates(tree: ExistingTree, idx: TreeIndex = indexTree(tr
   for (const inLaw of people) {
     const inLawSpouses = idx.partnersOf(inLaw.id)
     if (idx.parentsOf(inLaw.id).length > 0 || inLawSpouses.length === 0) continue
+    const found = new Map<string, { person: PersonRow; reason: string; strength: Strength }>()
     for (const { person, father } of byLineage.get(lineageKey(inLaw.name)) ?? []) {
+      if (found.has(person.id) || seen.has(pairKey(person.id, inLaw.id)) || !allowed(person, inLaw)) continue
       const reason = lineageReason({
         female: female(person, inLaw), father: firstName(father.name), branch: branchName(person),
         spouses: inLawSpouses.map(s => s.name), inLawName: inLaw.name,
@@ -92,11 +100,49 @@ export function findDuplicates(tree: ExistingTree, idx: TreeIndex = indexTree(tr
       // Strong when the blood entry also has a spouse of that name, or children of the same names.
       const strong = overlaps(names(idx.partnersOf(person.id)), names(inLawSpouses))
         || overlaps(names(idx.childrenOf(person.id)), names(idx.childrenOf(inLaw.id)))
-      add(person, inLaw, 'lineage', reason, strong ? 'strong' : 'review', true)
+      found.set(person.id, { person, reason, strength: strong ? 'strong' : 'review' })
+    }
+    const list = [...found.values()].sort((x, y) => (x.strength === y.strength ? 0 : x.strength === 'strong' ? -1 : 1))
+    if (list.length === 1) add(list[0].person, inLaw, 'lineage', list[0].reason, list[0].strength, true)
+    else if (list.length > 1) {
+      // One in-law, several people it could be: one suggestion listing them.
+      for (const c of list) seen.add(pairKey(c.person.id, inLaw.id))
+      out.push({
+        keepId: list[0].person.id, dropId: inLaw.id, rule: 'lineage',
+        reason: lineageGroupReason({ female: female(list[0].person, inLaw), inLawName: inLaw.name, spouses: inLawSpouses.map(s => s.name), count: list.length }),
+        strength: list.some(c => c.strength === 'strong') ? 'strong' : 'review',
+        candidates: list.map(c => ({ keepId: c.person.id, reason: c.reason, strength: c.strength })),
+      })
     }
   }
 
-  // b, c. The same name.
+  // b. The same name and a shared relative — grouped per relative, so a
+  //    common name («محمد» ×40) is still found: the same-named partners of
+  //    one person, children of one parent, parents of one child.
+  const sameNamed = (list: PersonRow[]): [PersonRow, PersonRow][] => {
+    const groups = new Map<string, PersonRow[]>()
+    for (const p of list) {
+      const k = compactName(p.name)
+      if (!k) continue
+      if (!groups.has(k)) groups.set(k, [])
+      groups.get(k)!.push(p)
+    }
+    const pairs: [PersonRow, PersonRow][] = []
+    for (const g of groups.values()) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) pairs.push([g[i], g[j]])
+    return pairs
+  }
+  for (const x of idx.realPeople) {
+    for (const [a, b] of sameNamed(idx.partnersOf(x.id))) add(a, b, 'sharedLink', sharedReason('partner', female(a, b), x.name), 'strong')
+  }
+  for (const x of idx.realPeople) {
+    for (const [a, b] of sameNamed(idx.childrenOf(x.id))) add(a, b, 'sharedLink', sharedReason('parent', female(a, b), firstName(x.name)), 'strong')
+  }
+  for (const x of idx.realPeople) {
+    for (const [a, b] of sameNamed(idx.parentsOf(x.id))) add(a, b, 'sharedLink', sharedReason('child', female(a, b), x.name), 'strong')
+  }
+
+  // c. The same name, each married to someone with the same name (capped:
+  //    for a very common name, too many pairs to be useful).
   const byName = new Map<string, PersonRow[]>()
   for (const p of people) {
     const k = compactName(p.name)
@@ -104,20 +150,10 @@ export function findDuplicates(tree: ExistingTree, idx: TreeIndex = indexTree(tr
     if (!byName.has(k)) byName.set(k, [])
     byName.get(k)!.push(p)
   }
-  const ids = (list: PersonRow[]) => new Set(list.map(p => p.id))
-  const shared = (a: PersonRow[], b: PersonRow[]) => { const s = ids(b); return a.find(p => s.has(p.id)) }
   const sameNamePairs: [PersonRow, PersonRow][] = []
   for (const group of byName.values()) {
-    if (group.length < 2 || group.length > 30) continue // a very common name: too many to be useful
+    if (group.length < 2 || group.length > 30) continue
     for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) sameNamePairs.push([group[i], group[j]])
-  }
-  for (const [a, b] of sameNamePairs) {
-    const partner = shared(idx.partnersOf(a.id), idx.partnersOf(b.id))
-    if (partner) { add(a, b, 'sharedLink', sharedReason('partner', female(a, b), partner.name), 'strong'); continue }
-    const parent = shared(idx.parentsOf(a.id), idx.parentsOf(b.id))
-    if (parent) { add(a, b, 'sharedLink', sharedReason('parent', female(a, b), firstName(parent.name)), 'strong'); continue }
-    const child = shared(idx.childrenOf(a.id), idx.childrenOf(b.id))
-    if (child) add(a, b, 'sharedLink', sharedReason('child', female(a, b), child.name), 'strong')
   }
   for (const [a, b] of sameNamePairs) {
     const bSpouses = idx.partnersOf(b.id)
